@@ -32,12 +32,18 @@ def _resolve_resource(template: str, resource: dict[str, Any]) -> str:
     source = resource.get('source', 'templateflow')
     if source == 'templateflow':
         import templateflow.api as tf
+        from templateflow import update
+        from templateflow.conf import TF_AUTOUPDATE
 
         query = {**resource.get('query', {}), 'template': template}
         result = tf.get(**query)
+        # A newly published atlas may be absent from the client's bundled index.
+        if not result and TF_AUTOUPDATE:
+            update(silent=True)
+            result = tf.get(**query)
+        if not result:
+            raise ValueError(f'No files found for atlas resource: {resource}')
         if isinstance(result, (list, tuple)):
-            if not result:
-                raise ValueError(f'No files found for atlas resource: {resource}')
             result = result[0]
         return str(result)
 
