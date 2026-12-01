@@ -88,9 +88,11 @@ def test_submm_recon_flags(tmp_path):
         parser.parse_args(base_args + ['--submm-recon', '--no-submm-recon'])
 
 
-@pytest.mark.parametrize('seg', ['Buckner20117Networks', 'Buckner201117Networks'])
-def test_buckner_atlas_adds_template_space(tmp_path, minimal_bids, monkeypatch, seg):
-    """Selecting either cerebellar atlas requests its registration template."""
+@pytest.mark.parametrize(
+    'seg', ['Buckner20117Networks', 'Buckner201117Networks', 'Diedrichsen2009']
+)
+def test_cerebellar_atlas_adds_template_space(tmp_path, minimal_bids, monkeypatch, seg):
+    """Selecting a cerebellar atlas requests its registration template."""
     _reset_config()
     monkeypatch.setattr(_version, 'check_latest', lambda: None)
     monkeypatch.setattr(_version, 'is_flagged', lambda: (False, None))

@@ -419,7 +419,12 @@ Segmentation
 ------------
 *PETPrep* can segment the brain into different brain regions and extract time activity curves from these regions.
 The ``--seg`` flag selects the segmentation method to use.
-Available options are ``gtm`` (default) whole-brain segmentation from FreeSurfer, ``brainstem``, ``wm`` (white matter), ``aparcaseg`` (FreeSurfer ``aparc+aseg.mgz``), ``thalamicNuclei``, ``hippocampusAmygdala``, ``raphe``, and ``limbic``. Atlas-based segmentations can also be selected with ``--seg``; the atlas choices are ``HOCPA`` (harvard-oxford atlas), the Schaefer 2018 cortical and Buckner 2011 cerebellar atlas variants listed in `Atlas Segmentation`_, and ``MASSP20`` (subcortical atlas). When an atlas is selected, *PETPrep* automatically adds the atlas template to ``--output-spaces`` and warps the atlas and its label file into anatomical space. For more information about the atlas choices, see the section `Atlas Segmentation`_.
+Available options are ``gtm`` (default) whole-brain segmentation from FreeSurfer, ``brainstem``, ``wm`` (white matter), ``aparcaseg`` (FreeSurfer ``aparc+aseg.mgz``), ``thalamicNuclei``, ``hippocampusAmygdala``, ``raphe``, and ``limbic``.
+Atlas choices include ``HOCPA`` (Harvard-Oxford), ``MASSP20`` (subcortical),
+``Diedrichsen2009`` (cerebellar), and the Schaefer 2018 and Buckner 2011
+variants listed in `Atlas Segmentation`_. Selecting an atlas adds its template
+to ``--output-spaces``. *PETPrep* warps the atlas image into anatomical space
+and uses its label table to name the regions.
 The ``gtm`` segmentation is a whole-brain segmentation that includes the
 cerebral cortex, subcortical structures, and cerebellum.
 
@@ -430,7 +435,9 @@ To run the segmentation with the default ``gtm`` method, use: ::
 Atlas Segmentation
 ------------------
 
-PETPrep supports the following atlas families for segmentation:
+PETPrep retrieves atlas images and label tables from TemplateFlow. If the
+local index has no matching file and TemplateFlow automatic updates are
+enabled, PETPrep refreshes the index and retries the lookup.
 
 ``HOCPA`` : the Harvard-Oxford cortical and subcortical atlas (HOCPA)
 
@@ -462,7 +469,14 @@ For example, to extract cerebellar time-activity curves with the 17-network atla
 
     $ petprep /data/bids_root /out participant --seg Buckner201117Networks
 
-``MASSP20`` : the MASSP20 subcortical atlas. When an atlas is selected with ``--seg``, PETPrep automatically adds the corresponding template to the ``--output-spaces`` and warps the atlas and its label file into anatomical space. For more information about these atlases, see their respective publications:
+``Diedrichsen2009`` labels 34 anatomical regions across the cerebellar lobules
+and deep cerebellar nuclei. PETPrep uses the 1 mm atlas and matching label
+table from TemplateFlow's ``MNI152NLin6Asym`` template. To extract regional
+time-activity curves with this atlas::
+
+    $ petprep /data/bids_root /out participant --seg Diedrichsen2009
+
+``MASSP20`` is the MASSP20 subcortical atlas.
 
 .. figure:: _static/atlas_MASSP20.svg
 
@@ -475,6 +489,17 @@ Buckner, R. L., Krienen, F. M., Castellanos, A., Diaz, J. C. & Yeo, B. T.
 (2011). The organization of the human cerebellum estimated by intrinsic
 functional connectivity. *J Neurophysiol* 106, 2322–2345.
 doi: `10.1152/jn.00339.2011 <https://doi.org/10.1152/jn.00339.2011>`_.
+
+**Diedrichsen2009**
+
+Diedrichsen J, Balsters JH, Flavell J, Cussans E, Ramnani N (2009).
+A probabilistic MR atlas of the human cerebellum. *NeuroImage* 46, 39–46.
+`10.1016/j.neuroimage.2009.01.045 <https://doi.org/10.1016/j.neuroimage.2009.01.045>`_.
+
+Diedrichsen J, Maderwald S, Küper M, Thürling M, Rabe K, Gizewski ER,
+Ladd ME, Timmann D (2011). Imaging the deep cerebellar nuclei: A probabilistic
+atlas and normalization procedure. *NeuroImage* 54, 1786–1794.
+`10.1016/j.neuroimage.2010.10.035 <https://doi.org/10.1016/j.neuroimage.2010.10.035>`_.
 
 **MASSP20**
 

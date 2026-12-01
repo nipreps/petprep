@@ -95,8 +95,10 @@ def test_template_atlas_masking():
         assert ('out_file', 'segmentation') in edge_seg['connect']
 
 
-@pytest.mark.parametrize('seg', ['Buckner20117Networks', 'Buckner201117Networks'])
-def test_buckner_atlas_workflow(seg):
+@pytest.mark.parametrize(
+    'seg', ['Buckner20117Networks', 'Buckner201117Networks', 'Diedrichsen2009']
+)
+def test_cerebellar_atlas_workflow(seg):
     """Cerebellar labels use the MNI6 transform and the full brain mask."""
     with mock_config():
         wf = init_segmentation_wf(seg)

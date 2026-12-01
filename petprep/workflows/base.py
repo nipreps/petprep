@@ -54,6 +54,7 @@ def _build_segmentation_boilerplate(seg: str) -> str:
         'HOCPA': ' [@hocpa].',
         'Buckner20117Networks': ' [@buckner2011].',
         'Buckner201117Networks': ' [@buckner2011].',
+        'Diedrichsen2009': ' [@diedrichsen2009; @diedrichsen2011].',
     }
 
     if seg in atlas_config:

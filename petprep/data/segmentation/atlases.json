@@ -87,6 +87,34 @@
       }
     }
   },
+  "Diedrichsen2009": {
+    "template": "MNI152NLin6Asym",
+    "reference": {
+      "res": 1
+    },
+    "description": "Diedrichsen atlas of cerebellar lobules and deep nuclei.",
+    "mask": "brain",
+    "segmentation": {
+      "source": "templateflow",
+      "query": {
+        "atlas": "Diedrichsen2009",
+        "resolution": 1,
+        "suffix": "dseg",
+        "extension": [
+          ".nii.gz"
+        ]
+      }
+    },
+    "labels": {
+      "source": "templateflow",
+      "query": {
+        "atlas": "Diedrichsen2009",
+        "resolution": 1,
+        "suffix": "dseg",
+        "extension": ".tsv"
+      }
+    }
+  },
   "Schaefer2018100Parcels7Networks": {
     "template": "MNI152NLin2009cAsym",
     "reference": {

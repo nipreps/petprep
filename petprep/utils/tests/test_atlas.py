@@ -1,7 +1,6 @@
-import sys
-import types
 from importlib.resources import files
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import nibabel as nb
 import numpy as np
@@ -17,26 +16,37 @@ def test_load_atlas_config_contains_known_atlas():
     assert 'segmentation' in config['HOCPA']
 
 
-def test_resolve_resource_templateflow(monkeypatch):
-    tf_api = types.SimpleNamespace(get=lambda **kwargs: '/tmp/templateflow.nii.gz')
-    tf_module = types.SimpleNamespace(api=tf_api)
-    monkeypatch.setitem(sys.modules, 'templateflow', tf_module)
-    monkeypatch.setitem(sys.modules, 'templateflow.api', tf_api)
+@pytest.mark.parametrize(
+    ('autoupdate', 'results'),
+    [
+        pytest.param(True, ['atlas.tsv'], id='cached'),
+        pytest.param(True, [[], 'atlas.tsv'], id='found-after-update'),
+        pytest.param(True, [[], []], id='missing-after-update'),
+        pytest.param(False, [[]], id='updates-disabled'),
+    ],
+)
+def test_resolve_resource_templateflow(monkeypatch, autoupdate, results):
+    import templateflow
 
-    resource = {'source': 'templateflow', 'query': {'atlas': 'HOCPA'}}
-    resolved = atlas._resolve_resource('MNI152NLin6Asym', resource)
-    assert resolved == '/tmp/templateflow.nii.gz'
+    get = Mock(side_effect=results)
+    update = Mock()
+    monkeypatch.setattr(templateflow.api, 'get', get)
+    monkeypatch.setattr(templateflow, 'update', update)
+    monkeypatch.setattr(templateflow.conf, 'TF_AUTOUPDATE', autoupdate)
 
+    resource = atlas.load_atlas_config()['Diedrichsen2009']['labels']
+    if results[-1]:
+        assert atlas._resolve_resource('MNI152NLin6Asym', resource) == results[-1]
+    else:
+        with pytest.raises(ValueError, match='No files found for atlas resource'):
+            atlas._resolve_resource('MNI152NLin6Asym', resource)
 
-def test_resolve_resource_templateflow_empty(monkeypatch):
-    tf_api = types.SimpleNamespace(get=lambda **kwargs: [])
-    tf_module = types.SimpleNamespace(api=tf_api)
-    monkeypatch.setitem(sys.modules, 'templateflow', tf_module)
-    monkeypatch.setitem(sys.modules, 'templateflow.api', tf_api)
-
-    resource = {'source': 'templateflow', 'query': {'atlas': 'HOCPA'}}
-    with pytest.raises(ValueError, match='No files found for atlas resource'):
-        atlas._resolve_resource('MNI152NLin6Asym', resource)
+    query = call(template='MNI152NLin6Asym', **resource['query'])
+    assert get.call_args_list == [query] * len(results)
+    if len(results) == 2:
+        update.assert_called_once_with(silent=True)
+    else:
+        update.assert_not_called()
 
 
 def test_resolve_resource_package_and_file(tmp_path):
@@ -73,41 +83,51 @@ def test_get_atlas_files_success(monkeypatch, tmp_path):
     assert labels == str(labels_file)
 
 
-@pytest.mark.parametrize('networks', [7, 17])
-def test_get_buckner_atlas_files(monkeypatch, tmp_path, networks):
-    """Resolve each network variant and its labels using TemplateFlow entities."""
+_CEREBELLAR_ATLASES = [
+    ('Buckner20117Networks', 'Buckner2011_seg-7n', 7),
+    ('Buckner201117Networks', 'Buckner2011_seg-17n', 17),
+    ('Diedrichsen2009', 'Diedrichsen2009', 34),
+]
+
+
+@pytest.mark.parametrize(('atlas_name', 'entities', 'index'), _CEREBELLAR_ATLASES)
+def test_get_cerebellar_atlas_files(monkeypatch, tmp_path, atlas_name, entities, index):
+    """Resolve a unique image and label table for each atlas on the 1 mm grid."""
     import templateflow.api as tf
     from bids import BIDSLayout
 
     template_dir = tmp_path / 'templateflow' / 'tpl-MNI152NLin6Asym'
     template_dir.mkdir(parents=True)
-    for variant in (7, 17):
+    for _, atlas_entities, roi in _CEREBELLAR_ATLASES:
         for resolution in (1, 2):
-            stem = (
-                f'tpl-MNI152NLin6Asym_res-{resolution:02d}_atlas-Buckner2011_seg-{variant}n_dseg'
+            stem = f'tpl-MNI152NLin6Asym_res-{resolution:02d}_atlas-{atlas_entities}_dseg'
+            nb.Nifti1Image(np.full((2, 2, 2), roi, dtype=np.uint8), affine=np.eye(4)).to_filename(
+                template_dir / f'{stem}.nii.gz'
             )
-            nb.Nifti1Image(
-                np.full((2, 2, 2), variant, dtype=np.uint8), affine=np.eye(4)
-            ).to_filename(template_dir / f'{stem}.nii.gz')
-            (template_dir / f'{stem}.tsv').write_text(
-                f'index\tname\n{variant}\tNetwork_{variant}\n'
-            )
+            (template_dir / f'{stem}.tsv').write_text(f'index\tname\n{roi}\tROI_{roi}\n')
+            (template_dir / f'{stem}.json').write_text('{}')
 
     layout = BIDSLayout(
         template_dir.parent,
         validate=False,
         config=str(files('templateflow') / 'conf' / 'config.json'),
     )
-    monkeypatch.setattr(tf, 'get', lambda **query: layout.get(return_type='file', **query))
+
+    def get(**query):
+        matches = layout.get(return_type='file', **query)
+        assert len(matches) == 1, query
+        return matches[0]
+
+    monkeypatch.setattr(tf, 'get', get)
     monkeypatch.chdir(tmp_path)
 
-    seg, labels = atlas.get_atlas_files(f'Buckner2011{networks}Networks')
+    seg, labels = atlas.get_atlas_files(atlas_name)
 
-    expected_stem = f'tpl-MNI152NLin6Asym_res-01_atlas-Buckner2011_seg-{networks}n_dseg'
+    expected_stem = f'tpl-MNI152NLin6Asym_res-01_atlas-{entities}_dseg'
     assert Path(seg) == tmp_path / f'{expected_stem}.nii.gz'
     assert Path(labels) == tmp_path / f'{expected_stem}.tsv'
-    assert np.all(nb.load(seg).get_fdata() == networks)
-    assert Path(labels).read_text() == f'index\tname\n{networks}\tNetwork_{networks}\n'
+    assert np.all(nb.load(seg).get_fdata() == index)
+    assert Path(labels).read_text() == f'index\tname\n{index}\tROI_{index}\n'
 
 
 def test_get_atlas_files_missing_entries(monkeypatch):
