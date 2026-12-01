@@ -171,7 +171,7 @@ def test_init_func_fit_reports_wf_with_atlas_and_refmask(tmp_path: Path):
     )
 
     node_names = wf.list_node_names()
-    assert 'ds_report_refmask' in node_names
+    assert 'ds_report_refmask' not in node_names
     assert 'atlas_overlay_report' in node_names
     assert 'ds_atlas_overlay' in node_names
 
@@ -182,6 +182,12 @@ def test_init_func_fit_reports_wf_with_atlas_and_refmask(tmp_path: Path):
 
     ds_refmask = wf.get_node('ds_pet_t1_refmask_report')
     assert ds_refmask.inputs.label == 'cerebellum'
+    mask_edge = wf._graph.get_edge_data(wf.get_node('inputnode'), wf.get_node('petref_refmask'))
+    assert ('petref2anat_xfm', 'transforms') in mask_edge['connect']
+    assert ('report_pet', 'reference_image') in mask_edge['connect']
+    assert ('refmask', 'input_image') in mask_edge['connect']
+    report_edge = wf._graph.get_edge_data(wf.get_node('pet_t1_refmask_report'), ds_refmask)
+    assert ('out_report', 'in_file') in report_edge['connect']
 
 
 def test_init_func_fit_reports_wf_without_optional_reports(tmp_path: Path):
@@ -195,5 +201,5 @@ def test_init_func_fit_reports_wf_without_optional_reports(tmp_path: Path):
     )
 
     node_names = wf.list_node_names()
-    assert 'ds_report_refmask' not in node_names
+    assert 'ds_pet_t1_refmask_report' not in node_names
     assert 'atlas_overlay_report' not in node_names

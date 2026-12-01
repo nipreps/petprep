@@ -45,5 +45,16 @@
     {
       "refmask_indices": [251, 252, 253, 254, 255]
     }
+  },
+  "Diedrichsen2009": {
+    "inferiorcerebellum": {
+      "refmask_indices": [
+        6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+        20, 21, 22, 23, 24, 25, 26, 27, 28, 33, 34
+      ],
+      "superior_indices": [1, 2, 3, 4, 5, 7],
+      "smooth_fwhm_mm": 8,
+      "cerebellar_cortex_indices": [8, 47]
+    }
   }
 }

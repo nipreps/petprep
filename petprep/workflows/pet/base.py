@@ -101,6 +101,10 @@ def init_pet_wf(
         gray-matter (GM), white-matter (WM) and cerebrospinal fluid (CSF)
     t1w_tpms
         List of tissue probability maps in T1w space
+    aparcaseg_file
+        FreeSurfer aparc+aseg resampled onto the T1w grid for reference extraction
+    aparcaseg_source
+        Original FreeSurfer aparc+aseg file for reference-mask provenance
     subjects_dir
         FreeSurfer SUBJECTS_DIR
     subject_id
@@ -193,6 +197,8 @@ configured with cubic B-spline interpolation.
                 't1w_mask',
                 't1w_dseg',
                 't1w_tpms',
+                'aparcaseg_file',
+                'aparcaseg_source',
                 # FreeSurfer outputs
                 'subjects_dir',
                 'subject_id',
@@ -238,6 +244,8 @@ configured with cubic B-spline interpolation.
             ('t1w_mask', 'inputnode.t1w_mask'),
             ('t1w_dseg', 'inputnode.t1w_dseg'),
             ('t1w_tpms', 'inputnode.t1w_tpms'),
+            ('aparcaseg_file', 'inputnode.aparcaseg_file'),
+            ('aparcaseg_source', 'inputnode.aparcaseg_source'),
             ('subjects_dir', 'inputnode.subjects_dir'),
             ('subject_id', 'inputnode.subject_id'),
             ('fsnative2t1w_xfm', 'inputnode.fsnative2t1w_xfm'),
