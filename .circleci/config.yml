@@ -237,32 +237,35 @@ jobs:
 
   get_data:
     executor: python
+    environment:
+      DS004856_URL: https://github.com/nipreps-data/ds004856.git
     steps:
       - run: |
           uv self update
           uv tool install git-annex
           uv tool install --with-executables-from=datalad-osf,datalad-next datalad
-      - run: |
-          git ls-remote --exit-code https://gin.g-node.org/nipreps-data/ds004856.git HEAD > remote_stamp.txt
+      - run:
+          name: Resolve ds004856 revision
+          command: git ls-remote --exit-code "$DS004856_URL" HEAD > /tmp/ds004856-head.txt
       - run: |
           git config --global user.name "CircleCI User"
           git config --global user.email "email@domain.tld"
       - restore_cache:
-          keys:
-          - data-v1-{{ checksum "remote_stamp.txt" }}
-          - data-v1-
+          key: &ds004856_cache ds004856-v2-{{ checksum "/tmp/ds004856-head.txt" }}
       - run:
           name: Sync nipreps-data/ds004856.git
           command: |
-            datalad install -r -s https://gin.g-node.org/nipreps-data/ds004856 /tmp/ds004856
-            datalad update -d /tmp/ds004856 --merge
+            if [[ ! -d /tmp/ds004856/.git ]]; then
+              datalad install -r -s "$DS004856_URL" /tmp/ds004856
+              git -C /tmp/ds004856 checkout --detach "$(cut -f1 /tmp/ds004856-head.txt)"
+            fi
             datalad get -d /tmp/ds004856 -J4 \
               /tmp/ds004856/sub-1023 \
               /tmp/ds004856/derivatives/petprep/sourcedata/freesurfer/sub-1023/{mri,surf,stats} \
               /tmp/ds004856/derivatives/petprep/sub-1023
       - save_cache:
-         key: data-v1-{{ checksum "remote_stamp.txt" }}
-         paths:
+          key: *ds004856_cache
+          paths:
             - /tmp/ds004856
       - run:
           name: Store FreeSurfer license file
@@ -282,6 +285,7 @@ jobs:
           paths:
           - fslicense
           - ds005/nipype.cfg
+          - ds004856-head.txt
 
   test_ds004856:
     executor: general
@@ -297,8 +301,7 @@ jobs:
     - attach_workspace:
         at: /tmp
     - restore_cache:
-        keys:
-        - data-v1-
+        key: *ds004856_cache
     - docker/install-docker-credential-helper
     - docker-auth
     - setup-docker-registry
@@ -332,9 +335,6 @@ jobs:
         check: tests
     - attach_workspace:
         at: /tmp
-    - restore_cache:
-        keys:
-        - data-v1-
     - docker/install-docker-credential-helper
     - docker-auth
     - setup-docker-registry
@@ -466,7 +466,7 @@ workflows:
             only: /.*/
 
     - get_data:
-        filters:
+        filters: &ds004856_filters
           branches:
             ignore:
             - /docs?\/.*/
@@ -481,9 +481,7 @@ workflows:
         requires:
         - build
         - get_data
-        filters:
-          tags:
-            only: /.*/
+        filters: *ds004856_filters
 
     - test_pytest:
         context:
