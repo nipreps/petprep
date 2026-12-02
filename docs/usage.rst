@@ -419,14 +419,16 @@ Segmentation
 ------------
 *PETPrep* can segment the brain into different brain regions and extract time activity curves from these regions.
 The ``--seg`` flag selects the segmentation method to use.
-Available options are ``gtm`` (default) whole-brain segmentation from FreeSurfer, ``brainstem``, ``wm`` (white matter), ``aparcaseg`` (FreeSurfer ``aparc+aseg.mgz``), ``thalamicNuclei``, ``hippocampusAmygdala``, ``raphe``, and ``limbic``. Atlas-based segmentations can also be selected with ``--seg``; the atlas choices are ``HOCPA`` (harvard-oxford atlas), the Schaefer 2018 atlas variants listed in `Atlas Segmentation`_, and ``MASSP20`` (subcortical atlas). When an atlas is selected, *PETPrep* automatically adds the atlas template to ``--output-spaces`` and warps the atlas and its label file into anatomical space. For more information about the atlas choices, see the section `Atlas Segmentation`_.
+Available options are ``gtm`` (default) whole-brain segmentation from FreeSurfer, ``brainstem``, ``wm`` (white matter), ``aparcaseg`` (FreeSurfer ``aparc+aseg.mgz``), ``thalamicNuclei``, ``hippocampusAmygdala``, ``raphe``, and ``limbic``.
+The `Atlas Segmentation`_ section lists the TemplateFlow atlases accepted by
+``--seg`` in both workflows.
 The ``gtm`` segmentation is a whole-brain segmentation that includes the
 cerebral cortex, subcortical structures, and cerebellum.
 
-With ``--pet-only``, the same segmentation names are accepted, but **all atlas
-images and label tables must come from TemplateFlow**, including choices such
-as ``gtm`` and ``brainstem``. These choices require their corresponding resources
-to be published or installed in TemplateFlow for the requested output template.
+With ``--pet-only``, PETPrep fetches both the segmentation image and its label
+table from TemplateFlow. The default template, ``MNI152NLin2009cAsym``, provides
+``gtm``, ``brainstem``, ``aparcaseg``, ``thalamicNuclei``,
+``hippocampusAmygdala``, and ``wmparc`` (also accepted as ``wm``).
 PET-only processing uses the spaces in ``--output-spaces``, without adding an
 atlas's anatomical-workflow template. It samples atlas labels onto the output
 PET grid and extracts TACs there.
@@ -443,7 +445,7 @@ To run the segmentation with the default ``gtm`` method, use: ::
 Atlas Segmentation
 ------------------
 
-PETPrep currently supports three atlas variants for segmentation:
+PETPrep supports the following atlas segmentations.
 
 ``HOCPA`` : the Harvard-Oxford cortical and subcortical atlas (HOCPA)
 
@@ -463,7 +465,13 @@ Where ``<N>`` is one of ``100``, ``200``, ``300``, ``400``, ``500``, ``600``,
 
 .. figure:: _static/atlas_Schaefer2018100Parcels17Networks.svg
 
-``MASSP20`` : the MASSP20 subcortical atlas. In the anatomical workflow, selecting
+``Buckner20117Networks`` and ``Buckner201117Networks`` select the 7-network
+and 17-network cerebellar parcellations. ``Diedrichsen2009`` selects the
+cerebellar lobules and deep nuclei. For these atlases, use
+``--output-spaces MNI152NLin6Asym:res-1`` with ``--pet-only``.
+
+``MASSP20`` selects the subcortical atlas in ``MNI152NLin2009cAsym``.
+In the anatomical workflow, selecting
 an atlas with ``--seg`` automatically adds its template to ``--output-spaces``
 and warps the atlas image into anatomical space. PET-only processing instead
 fetches the atlas image in each requested output space. For more information

@@ -918,6 +918,10 @@ def parse_args(args=None, namespace=None):
             config.workflow.petref = 'twa'
         elif config.workflow.petref == 'auto':
             parser.error('--pet-only requires an explicit --petref strategy; auto uses anatomy.')
+    elif config.workflow.seg == 'wmparc':
+        # The anatomical workflow calls FreeSurfer's wmparc segmentation "wm",
+        # including in its reference-mask configuration and derivative names.
+        config.workflow.seg = 'wm'
 
     if config.execution.session_label:
         config.execution.bids_filters = config.execution.bids_filters or {}

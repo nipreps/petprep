@@ -23,10 +23,22 @@ SUBJECT_SEGMENTATIONS = (
     'limbic',
 )
 
+# These TemplateFlow dseg images are distributed at resolution 01, with a
+# resolution-independent TSV. PETPrep's historical white-matter choice is "wm".
+TEMPLATEFLOW_SEGMENTATIONS = {
+    'gtm': 'gtm',
+    'brainstem': 'brainstem',
+    'thalamicNuclei': 'thalamicNuclei',
+    'hippocampusAmygdala': 'hippocampusAmygdala',
+    'aparcaseg': 'aparcaseg',
+    'wm': 'wmparc',
+    'wmparc': 'wmparc',
+}
+
 
 def segmentation_choices() -> list[str]:
     """The common --seg vocabulary, independent of the processing mode."""
-    return [*SUBJECT_SEGMENTATIONS, *sorted(load_atlas_config())]
+    return [*SUBJECT_SEGMENTATIONS, 'wmparc', *sorted(load_atlas_config())]
 
 
 @lru_cache
@@ -48,10 +60,8 @@ def templateflow_atlas_resources(
 ) -> dict[str, dict[str, Any]]:
     """Describe PET-only resources for any supported segmentation name.
 
-    Subject-derived segmentations use the corresponding ``atlas-<name>``
-    TemplateFlow resources in this mode. They remain subject-derived in the
-    anatomical workflow; do not add them to ``load_atlas_config`` merely to
-    advertise their PET-only queries.
+    Resolve published ``seg-<name>`` resources independently of their
+    subject-specific implementations in the anatomical workflow.
 
     Atlas images must belong to the requested space. A label resource may name
     an explicit template that hosts the atlas's shared index/name table.
@@ -59,24 +69,28 @@ def templateflow_atlas_resources(
     from copy import deepcopy
 
     atlas = load_atlas_config().get(atlas_name)
-    resolution = specification.get('res', 1)
-    resolution = 1 if resolution == 'native' else int(resolution)
     if atlas is None:
-        if atlas_name not in SUBJECT_SEGMENTATIONS:
+        if atlas_name in TEMPLATEFLOW_SEGMENTATIONS:
+            selector = {'segmentation': TEMPLATEFLOW_SEGMENTATIONS[atlas_name]}
+            image_query = {**selector, 'resolution': 1}
+            label_query = {**selector, 'resolution': None}
+        elif atlas_name in SUBJECT_SEGMENTATIONS:
+            label_query = {'atlas': atlas_name}
+            resolution = specification.get('res', 1)
+            image_query = {
+                **label_query,
+                'resolution': 1 if resolution == 'native' else int(resolution),
+            }
+        else:
             raise ValueError(f'Unknown segmentation: {atlas_name}')
         atlas = {
             'segmentation': {
                 'source': 'templateflow',
-                'query': {
-                    'atlas': atlas_name,
-                    'resolution': resolution,
-                    'suffix': 'dseg',
-                    'extension': '.nii.gz',
-                },
+                'query': {**image_query, 'suffix': 'dseg', 'extension': '.nii.gz'},
             },
             'labels': {
                 'source': 'templateflow',
-                'query': {'atlas': atlas_name, 'suffix': 'dseg', 'extension': '.tsv'},
+                'query': {**label_query, 'suffix': 'dseg', 'extension': '.tsv'},
             },
         }
 

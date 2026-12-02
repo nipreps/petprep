@@ -94,15 +94,16 @@ def test_pet_only_templateflow_sources_for_all_segmentations(name):
         assert resource['query']['suffix'] == 'dseg'
     assert resources['labels']['query']['extension'] == '.tsv'
     if name in atlas.SUBJECT_SEGMENTATIONS:
+        assert name not in atlas.load_atlas_config()
+    if name in ('raphe', 'limbic'):
         assert resources['segmentation']['query']['atlas'] == name
         assert resources['labels']['query']['atlas'] == name
-        assert name not in atlas.load_atlas_config()
 
 
 def test_segmentation_names_match_anatomical_workflow():
     from petprep.workflows.pet.segmentation import SEGMENTATIONS
 
-    assert set(atlas.segmentation_choices()) == set(SEGMENTATIONS)
+    assert set(atlas.segmentation_choices()) == {*SEGMENTATIONS, 'wmparc'}
     for name in atlas.SUBJECT_SEGMENTATIONS:
         assert 'interface' in SEGMENTATIONS[name]
         assert 'template_atlas' not in SEGMENTATIONS[name]

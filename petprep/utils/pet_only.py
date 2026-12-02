@@ -109,7 +109,7 @@ def template_resources(template, specification):
 
 
 def resolve_resources(template, specification, segmentation):
-    """Resolve TemplateFlow images in the output space and their atlas label table."""
+    """Resolve the output template, mask and matching TemplateFlow dseg image/TSV pair."""
     import hashlib
 
     import pandas as pd

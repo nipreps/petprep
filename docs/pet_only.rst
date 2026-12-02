@@ -228,10 +228,15 @@ The processing mode determines how the segmentation is obtained:
      - Anatomical workflow
      - ``--pet-only`` workflow
    * - ``gtm``, ``brainstem``, ``thalamicNuclei``, ``hippocampusAmygdala``,
-       ``wm``, ``aparcaseg``, ``raphe``, ``limbic``
+       ``wmparc`` (also ``wm``), ``aparcaseg``
      - Estimate from subject anatomy using the existing segmentation method.
-     - Fetch the corresponding TemplateFlow atlas image and label table.
-   * - ``HOCPA``, ``Schaefer2018*``, ``MASSP20``
+     - Fetch the 1 mm segmentation and label table for the requested template.
+       All six are available in ``MNI152NLin2009cAsym``.
+   * - ``raphe``, ``limbic``
+     - Estimate from subject anatomy.
+     - Require matching TemplateFlow ``atlas-<name>`` resources in the output space.
+   * - ``HOCPA``, ``Schaefer2018*``, ``MASSP20``,
+       ``Buckner20117Networks``, ``Buckner201117Networks``, ``Diedrichsen2009``
      - Fetch the configured atlas and transform it to anatomical space.
      - Fetch the atlas image in each requested output space and its label table.
 
@@ -250,16 +255,31 @@ For HOCPA, the image comes from the requested template and the shared table is
 ``tpl-MNI152NLin6Asym_atlas-HOCPA_dseg.tsv`` in TemplateFlow. This handles the
 HOCPA image in ``MNI152NLin2009cAsym``, which has no accompanying table in that
 template's collection. Every image label must be represented in the table.
-The resource provenance records the actual template query and hash separately
-for the atlas image and label table.
+The ``desc-resources_seg-<name>_pet.json`` sidecar records the TemplateFlow
+query, filename, and hash for each resource used with that segmentation.
 
-For names such as ``gtm`` and ``brainstem``, the draft queries the requested
-template for ``atlas-<name>`` discrete ``dseg`` images and ``dseg.tsv`` label
-tables. These files must actually be published or installed in the local
-TemplateFlow cache. Naming here is a proposed resource contract; the software
-does not create or claim availability of those atlas resources. Missing or
-ambiguous matches fail with the requested space and segmentation identified.
-Label tables require unique ``index`` and ``name`` columns.
+For example, ``--pet-only --seg brainstem`` pairs
+``tpl-MNI152NLin2009cAsym_res-01_seg-brainstem_dseg.nii.gz`` with
+``tpl-MNI152NLin2009cAsym_seg-brainstem_dseg.tsv`` in the default output space.
+Each non-background index in the table supplies a named TAC column.
+The ``hippocampusAmygdala`` segmentation uses the same indices on both sides,
+so each subregion's TAC pools its left and right voxels.
+
+For cerebellar TACs, use ``--output-spaces MNI152NLin6Asym:res-1`` with
+``--seg Buckner20117Networks`` (7 networks), ``--seg Buckner201117Networks``
+(17 networks), or ``--seg Diedrichsen2009`` (34 lobular and deep nuclear
+regions). The Buckner choices select the matching ``seg-7n`` or ``seg-17n``
+image and label table.
+
+For ``--seg MASSP20``, use the default ``MNI152NLin2009cAsym:res-1`` output
+space. TemplateFlow currently provides this atlas only in ``MNI152NLin2009cAsym``.
+
+Choose one segmentation per invocation. To extract TACs for another segmentation
+from an existing PET-only run, keep the same PET reference and output space and
+pass the previous derivatives. For example::
+
+    petprep /data /out participant --pet-only --petref first5min --seg wmparc \
+        --output-spaces MNI152NLin2009cAsym:res-1 --derivatives petprep=/out
 
 The atlas image is sampled onto the output PET grid with nearest-neighbor
 interpolation. PETPrep's existing TAC calculation and atlas morphometry helper

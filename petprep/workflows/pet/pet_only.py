@@ -557,7 +557,7 @@ def init_pet_only_target_wf(
         desc='resources',
         extension='.json',
         check_hdr=False,
-        **entities,
+        **atlas_entities,
     )
     overlay = pe.Node(SimpleBeforeAfterRPT(before_label='PET', after_label=space), name='overlay')
     ds_overlay = _sink(pet_file, 'ds_overlay', suffix='pet', desc='petnorm', **entities)

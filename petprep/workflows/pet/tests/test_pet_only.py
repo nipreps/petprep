@@ -467,24 +467,101 @@ def test_template_labels_morph_and_tacs(tmp_path, monkeypatch):
     assert curves['absent'].isna().all()
 
 
-def test_resource_queries_use_requested_space(tmp_path, monkeypatch):
-    image = tmp_path / 'image.nii.gz'
-    nb.Nifti1Image(np.ones((5, 5, 5)), np.eye(4)).to_filename(image)
-    table = tmp_path / 'labels.tsv'
-    table.write_text('index\tname\n1\tone\n')
-    queries = []
+@pytest.mark.parametrize(
+    ('name', 'template', 'entities', 'label_resolution'),
+    [
+        ('gtm', 'MNI152NLin2009cAsym', 'seg-gtm', ''),
+        ('brainstem', 'MNI152NLin2009cAsym', 'seg-brainstem', ''),
+        ('thalamicNuclei', 'MNI152NLin2009cAsym', 'seg-thalamicNuclei', ''),
+        ('hippocampusAmygdala', 'MNI152NLin2009cAsym', 'seg-hippocampusAmygdala', ''),
+        ('aparcaseg', 'MNI152NLin2009cAsym', 'seg-aparcaseg', ''),
+        ('wmparc', 'MNI152NLin2009cAsym', 'seg-wmparc', ''),
+        ('wm', 'MNI152NLin2009cAsym', 'seg-wmparc', ''),
+        ('Buckner20117Networks', 'MNI152NLin6Asym', 'atlas-Buckner2011_seg-7n', 'res-01_'),
+        ('Buckner201117Networks', 'MNI152NLin6Asym', 'atlas-Buckner2011_seg-17n', 'res-01_'),
+        ('Diedrichsen2009', 'MNI152NLin6Asym', 'atlas-Diedrichsen2009', 'res-01_'),
+        ('MASSP20', 'MNI152NLin2009cAsym', 'atlas-MASSP20', 'res-01_'),
+    ],
+)
+def test_templateflow_segmentation_tacs_on_requested_grid(
+    tmp_path, monkeypatch, name, template, entities, label_resolution
+):
+    """Resolve the image/TSV pair in the requested space and extract TACs on a 2 mm grid."""
+    import templateflow.api as tf
+    from templateflow import TemplateFlowClient
 
-    def resolve(template, resource):
-        queries.append((template, resource['query']))
-        return str(table if resource['query']['extension'] == '.tsv' else image)
+    monkeypatch.chdir(tmp_path)
+    prefix = f'tpl-{template}'
+    grid = np.diag([2, 2, 2, 1])
+    for suffix in ('T1w', 'desc-brain_mask'):
+        nb.Nifti1Image(np.ones((3, 3, 3)), grid).to_filename(f'{prefix}_res-02_{suffix}.nii.gz')
 
-    monkeypatch.setattr(atlas, '_resolve_resource', resolve)
-    result = resolve_resources('MNI152NLin2009cAsym', {'res': 2}, 'gtm')
-    assert all(template == 'MNI152NLin2009cAsym' for template, _ in queries)
-    assert queries[0][1]['suffix'] == 'T1w'
-    assert queries[2][1]['atlas'] == 'gtm'
-    assert 'resolution' not in queries[3][1]
-    assert result[-1]['RegistrationContrast'] == 'T1w'
+    assert name in atlas.segmentation_choices()
+    dseg = f'{prefix}_res-01_{entities}_dseg.nii.gz'
+    labels = np.zeros((6, 6, 6), dtype='int16')
+    labels[2:4] = 173
+    labels[4:] = 8103
+    nb.Nifti1Image(labels, np.eye(4)).to_filename(dseg)
+    table = tmp_path / f'{prefix}_{label_resolution}{entities}_dseg.tsv'
+    table.write_text(
+        'index\tname\tcolor\n0\tUnknown\t#000000\n173\tOne\t#001122\n8103\tTwo\t#334455\n'
+    )
+
+    if entities.startswith('atlas-Buckner2011'):
+        other_variant = '17n' if entities.endswith('-7n') else '7n'
+        other = f'atlas-Buckner2011_seg-{other_variant}'
+    else:
+        other = 'seg-other'
+    shutil.copyfile(dseg, f'{prefix}_res-01_{other}_dseg.nii.gz')
+    shutil.copyfile(table, f'{prefix}_{label_resolution}{other}_dseg.tsv')
+    if name != 'MASSP20':
+        shutil.copyfile(table, f'{prefix}_res-02_{entities}_dseg.tsv')
+    client = TemplateFlowClient(root=tmp_path, use_datalad=False, autoupdate=False)
+    monkeypatch.setattr(tf, 'get', client.get)
+    _, _, source, label_file, provenance = resolve_resources(template, {'res': 2}, name)
+    assert provenance['Resources']['segmentation']['Filename'] == dseg
+    assert provenance['Resources']['labels']['Filename'] == table.name
+    assert provenance['Resources']['labels']['Query']['template'] == template
+
+    values = np.zeros((3, 3, 3, 2), dtype='float32')
+    values[1] = [6, 12]
+    values[2] = [5, 15]
+    pet = tmp_path / 'pet.nii.gz'
+    nb.Nifti1Image(values, grid).to_filename(pet)
+    aligned, morph, _ = template_segmentation(source, str(pet), label_file, template)
+    volumes = pd.read_csv(morph, sep='\t').set_index('name')['volume-mm3']
+    np.testing.assert_allclose(volumes.loc[['One', 'Two']], [72, 72])
+    metadata = tmp_path / 'pet.json'
+    metadata.write_text(json.dumps({'FrameTimesStart': [0, 10], 'FrameDuration': [10, 20]}))
+    result = ExtractTACs(
+        in_file=str(pet),
+        segmentation=aligned,
+        dseg_tsv=label_file,
+        metadata=str(metadata),
+    ).run(cwd=str(tmp_path))
+    curves = pd.read_csv(result.outputs.out_file, sep='\t')
+    assert list(curves) == ['frame_start', 'frame_end', 'One', 'Two']
+    np.testing.assert_allclose(curves.to_numpy(), [[0, 10, 6, 5], [10, 30, 12, 15]])
+
+
+def test_pet_only_massp20_requires_requested_template(tmp_path, monkeypatch):
+    """An asymmetric atlas in the cache cannot satisfy a request for a symmetric atlas."""
+    import templateflow.api as tf
+    from templateflow import TemplateFlowClient
+
+    template = 'MNI152NLin2009cSym'
+    image = nb.Nifti1Image(np.ones((3, 3, 3), dtype='uint8'), np.eye(4))
+    for suffix in ('T1w', 'desc-brain_mask'):
+        image.to_filename(tmp_path / f'tpl-{template}_res-01_{suffix}.nii.gz')
+    prefix = 'tpl-MNI152NLin2009cAsym_res-01_atlas-MASSP20_dseg'
+    image.to_filename(tmp_path / f'{prefix}.nii.gz')
+    (tmp_path / f'{prefix}.tsv').write_text('index\tname\n1\tRegion\n')
+    client = TemplateFlowClient(root=tmp_path, use_datalad=False, autoupdate=False)
+    monkeypatch.setattr(tf, 'get', client.get)
+    with pytest.raises(
+        ValueError, match=f'segmentation unavailable for space {template}, --seg MASSP20'
+    ):
+        resolve_resources(template, {'res': 1}, 'MASSP20')
 
 
 def test_hocpa_uses_shared_label_table_from_templateflow(tmp_path, monkeypatch):
@@ -519,7 +596,7 @@ def test_missing_templateflow_segmentation_is_actionable(tmp_path, monkeypatch, 
 
     def resolve(template, resource):
         query = resource['query']
-        if query.get('atlas') == 'brainstem' and (
+        if query.get('segmentation') == 'brainstem' and (
             missing == 'segmentation' or query['extension'] == '.tsv'
         ):
             raise ValueError('No files found for atlas resource')
@@ -533,7 +610,9 @@ def test_missing_templateflow_segmentation_is_actionable(tmp_path, monkeypatch, 
     assert 'Install or publish' in str(error.value)
 
 
-@pytest.mark.parametrize('segmentation', [*atlas.SUBJECT_SEGMENTATIONS, 'HOCPA', 'MASSP20'])
+@pytest.mark.parametrize(
+    'segmentation', [*atlas.SUBJECT_SEGMENTATIONS, 'wmparc', 'HOCPA', 'MASSP20']
+)
 def test_pet_only_segmentation_never_runs_subject_estimation(pet_only_config, segmentation):
     config.workflow.seg = segmentation
     workflow = init_petprep_wf()
@@ -774,7 +853,8 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch):
     image = nb.load(normalized[0]).get_fdata()
     labels = nb.load(next(outputs.rglob('*dseg.nii.gz'))).get_fdata()
     np.testing.assert_allclose(curves['region'], image[labels == 1].mean())
-    assert json.loads(next(outputs.rglob('*desc-resources_pet.json')).read_text())['Resources']
+    resources_file = next(outputs.rglob(f'*desc-resources_seg-{config.workflow.seg}_pet.json'))
+    assert json.loads(resources_file.read_text())['Resources']
     assert json.loads(next(outputs.rglob('*desc-registration_pet.json')).read_text())['Candidates']
     morph_json = json.loads(next(outputs.rglob('*morph.json')).read_text())
     assert morph_json['SubjectSpecific'] is False
@@ -808,6 +888,7 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch):
     original_files = {
         path: path.read_bytes()
         for pattern in (
+            resources_file.name,
             '*desc-twa_petref.nii.gz',
             '*xfm.h5',
             '*desc-preproc_pet.nii.gz',
@@ -816,7 +897,7 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch):
     }
     config.execution.derivatives = {'petprep': outputs}
     config.execution.work_dir = tmp_path / 'fresh-reuse-work'
-    config.workflow.seg = 'HOCPA'
+    config.workflow.seg = 'wmparc'
     reused = init_petprep_wf()
     names = reused.list_node_names()
     assert not any('motion_corrected' in name or name.endswith('.reference') for name in names)
@@ -824,7 +905,9 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch):
     assert not any(isinstance(node.interface, ResampleSeries) for node in reused._get_all_nodes())
     reused.config['execution']['crashdump_dir'] = str(tmp_path)
     reused.run(plugin='Linear')
-    assert list(outputs.rglob('*seg-HOCPA*tacs.tsv'))
+    assert list(outputs.rglob('*seg-wmparc*tacs.tsv'))
+    wmparc_resources = next(outputs.rglob('*desc-resources_seg-wmparc_pet.json'))
+    assert json.loads(wmparc_resources.read_text())['Atlas'] == 'wmparc'
     assert all(path.read_bytes() == data for path, data in original_files.items())
 
     # Missing resampled support reruns only resampling; fitting remains reusable.

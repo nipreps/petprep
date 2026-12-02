@@ -931,6 +931,15 @@ def test_reference_mask_options(tmp_path, minimal_bids, monkeypatch, capsys):
     assert config.workflow.ref_mask_name == 'semiovale'
     _reset_config()
 
+    parse_args(args=base_args + ['--seg', 'wmparc', '--ref-mask-name', 'semiovale'])
+    assert config.workflow.seg == 'wm'
+    assert config.workflow.ref_mask_name == 'semiovale'
+    _reset_config()
+
+    parse_args(args=base_args + ['--pet-only', '--seg', 'wmparc'])
+    assert config.workflow.seg == 'wmparc'
+    _reset_config()
+
     parse_args(args=base_args + ['--seg', 'aparcaseg', '--ref-mask-name', 'cc'])
     assert config.workflow.seg == 'aparcaseg'
     assert config.workflow.ref_mask_name == 'cc'
