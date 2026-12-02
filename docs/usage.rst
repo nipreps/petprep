@@ -580,7 +580,7 @@ Reference region masks
 *PETPrep* builds anatomical reference masks for pharmacokinetic quantification.
 At the default ``--level full``, it also extracts the mean activity in the mask
 for each frame of the registered PET series.
-Use ``--ref-name`` (also spelled ``--ref-mask-name``) to select a predefined region.
+Use ``--ref-mask-name`` to select a predefined region.
 To define a custom region, also supply the label indices with ``--ref-mask-index``.
 
 The following presets supply their own label indices.
