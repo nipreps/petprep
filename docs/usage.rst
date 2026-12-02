@@ -577,13 +577,17 @@ the ``petpvc`` implementation can use any segmentation method.
 
 Reference region masks
 ----------------------
-*PETPrep* can build masks and time activity curves for reference regions used in pharmacokinetic quantification.
-Use ``--ref-mask-name`` to select a predefined region and
-``--ref-mask-index`` to override the label indices.
+*PETPrep* builds anatomical reference masks for pharmacokinetic quantification.
+At the default ``--level full``, it also extracts the mean activity in the mask
+for each frame of the registered PET series.
+Use ``--ref-mask-name`` to select a predefined region.
+To define a custom region, also supply the label indices with ``--ref-mask-index``.
 
-The available masks are and do not require ``--ref-mask-index`` to be specified:
+The following presets supply their own label indices.
 
 - ``cerebellum``: Cerebellar gray matter (requires the ``--seg gtm`` option).
+- ``inferiorcerebellum`` selects inferior cerebellar gray matter and requires
+  ``--seg Diedrichsen2009`` and FreeSurfer reconstruction.
 - ``semiovale``: White matter in the centrum semiovale (requires the ``--seg wm`` option).
 - ``neocortex``: Neocortical gray matter (requires the ``--seg gtm`` option).
 - ``thalamus``: Thalamic gray matter (requires the ``--seg gtm`` option).
@@ -591,6 +595,18 @@ The available masks are and do not require ``--ref-mask-index`` to be specified:
 
 The presets are defined in ``petprep/data/reference_mask/config.json``.
 
+For example, to extract the inferior cerebellar gray matter reference used in
+flortaucipir tau PET studies::
+
+    $ petprep /data/bids_root /out participant --seg Diedrichsen2009 --ref-name inferiorcerebellum
+
+In the participant's T1w space, PETPrep uses Diedrichsen atlas labels 6,
+8–28 (inclusive), 33 and 34 for the inferior cerebellum and labels 1–5 and
+7 for the superior cerebellum. It smooths each binary mask with an 8 mm FWHM
+Gaussian kernel, then keeps voxels in the left or right FreeSurfer cerebellar
+cortex (labels 8 and 47) where the inferior mask has the greater smoothed value.
+This follows the anatomical reference region described by
+`Baker et al. (2017) <https://doi.org/10.1016/j.dib.2017.10.024>`_.
 
 When a reference mask is created, *PETPrep* also generates a TSV table
 ``label-<name>_desc-ref_morph.tsv`` saved under the ``anat/`` derivatives folder. This

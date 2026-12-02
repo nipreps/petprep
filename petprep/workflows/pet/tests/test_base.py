@@ -247,15 +247,23 @@ def test_pet_tacs_wf_connections(bids_root: Path):
     assert ('outputnode.timeseries', 'in_file') in edge_ds['connect']
 
 
-def test_pet_ref_tacs_wf_connections(bids_root: Path):
-    """Reference TAC workflow connects expected inputs and outputs."""
+@pytest.mark.parametrize('level', ['minimal', 'resampling', 'full'])
+def test_pet_ref_tacs_wf_connections(bids_root: Path, level):
+    """Only full processing writes reference TACs, using PET in T1w space."""
     pet_series = _prep_pet_series(bids_root)
 
     with mock_config(bids_dir=bids_root):
         config.workflow.ref_mask_name = 'cerebellum'
+        config.workflow.level = level
         wf = init_pet_wf(pet_series=pet_series, precomputed={})
 
-    assert any(n.startswith('pet_ref_tacs_wf') for n in wf.list_node_names())
+    sinks = [name for name in wf.list_node_names() if name.endswith('ds_ref_tacs')]
+    if level != 'full':
+        assert not sinks
+        return
+    assert sinks == ['ds_ref_tacs']
+    assert wf.get_node('ds_ref_tacs').inputs.label == 'cerebellum'
+    assert wf.get_node('ds_ref_tacs').inputs.desc == 'preproc'
 
     edge_anat = wf._graph.get_edge_data(wf.get_node('pet_anat_wf'), wf.get_node('pet_ref_tacs_wf'))
     assert ('outputnode.pet_file', 'inputnode.pet_anat') in edge_anat['connect']

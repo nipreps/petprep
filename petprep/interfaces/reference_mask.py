@@ -15,6 +15,7 @@ from nipype.interfaces.base import (
 class ExtractRefRegionInputSpec(BaseInterfaceInputSpec):
     seg_file = File(exists=True, mandatory=True, desc='Segmentation NIfTI file')
     gm_probseg = File(exists=True, desc='Gray matter probability map for thresholding')
+    aparcaseg_file = File(exists=True, desc='FreeSurfer aparc+aseg on the segmentation grid')
     config_file = File(exists=True, mandatory=True, desc='Path to the config.json file')
     segmentation_type = traits.Str(mandatory=True, desc="Type of segmentation (e.g. 'gtm', 'wm')")
     region_name = traits.Str(
@@ -58,6 +59,9 @@ class ExtractRefRegion(SimpleInterface):
             seg_img=seg_img,
             config=cfg,
             gm_probseg_img=gm_prob_img,
+            aparcaseg_img=nib.load(self.inputs.aparcaseg_file)
+            if isdefined(self.inputs.aparcaseg_file)
+            else None,
         )
 
         out_file = os.path.abspath('refmask.nii.gz')

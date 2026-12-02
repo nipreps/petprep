@@ -33,7 +33,6 @@ from niworkflows.utils.connections import listify
 
 from ... import config
 from ...data import load as load_data
-from ...interfaces import DerivativesDataSink
 from ...interfaces.registration import PETCoregistrationFallback
 from ...interfaces.reports import PETSummary
 from ...interfaces.resampling import ResampleSeries
@@ -50,11 +49,9 @@ from .outputs import (
     init_ds_refmask_wf,
     init_ds_registration_wf,
     init_func_fit_reports_wf,
-    init_refmask_report_wf,
     prepare_timing_parameters,
 )
-from .ref_tacs import init_pet_ref_tacs_wf
-from .reference_mask import init_pet_refmask_wf
+from .reference_mask import init_pet_refmask_wf, needs_aparcaseg
 from .registration import init_pet_reg_wf
 
 ATLAS_CONFIG = load_atlas_config()
@@ -433,6 +430,10 @@ def init_pet_fit_wf(
         LTA-style affine matrix translating from FreeSurfer-conformed subject space to T1w
     segmentation
         Segmentation file in T1w space
+    aparcaseg_file
+        FreeSurfer aparc+aseg resampled onto the T1w grid for reference extraction
+    aparcaseg_source
+        Original FreeSurfer aparc+aseg file for reference-mask provenance
     dseg_tsv
         TSV with segmentation statistics
 
@@ -516,6 +517,8 @@ def init_pet_fit_wf(
                 't1w_mask',
                 't1w_dseg',
                 't1w_tpms',
+                'aparcaseg_file',
+                'aparcaseg_source',
                 'subjects_dir',
                 'subject_id',
                 'fsnative2t1w_xfm',
@@ -546,7 +549,7 @@ def init_pet_fit_wf(
     workflow.add_nodes([inputnode])
 
     petref_buffer = pe.Node(
-        niu.IdentityInterface(fields=['petref', 'pet_file']),
+        niu.IdentityInterface(fields=['petref']),
         name='petref_buffer',
     )
     hmc_buffer = pe.Node(niu.IdentityInterface(fields=['hmc_xforms']), name='hmc_buffer')
@@ -889,7 +892,6 @@ def init_pet_fit_wf(
         val_pet.inputs.in_file = pet_file
 
         workflow.connect([
-            (val_pet, petref_buffer, [('out_file', 'pet_file')]),
             (val_pet, func_fit_reports_wf, [('out_report', 'inputnode.validation_report')]),
             (val_pet, pet_hmc_wf, [
                 ('out_file', 'inputnode.pet_file'),
@@ -941,11 +943,7 @@ def init_pet_fit_wf(
 
         val_pet = pe.Node(ValidateImage(), name='val_pet')
 
-        workflow.connect([
-            (val_pet, petref_buffer, [('out_file', 'pet_file')]),
-            (val_pet, func_fit_reports_wf, [('out_report', 'inputnode.validation_report')]),
-
-        ])  # fmt:skip
+        workflow.connect(val_pet, 'out_report', func_fit_reports_wf, 'inputnode.validation_report')
         val_pet.inputs.in_file = pet_file
         if petref_strategy == 'auto':
             corrected_pet_for_report.inputs.ref_file = petref
@@ -1373,8 +1371,6 @@ def init_pet_fit_wf(
         outputnode.inputs.petref2anat_xfm = petref2anat_xform
         t1w_mask_tfm.inputs.transforms = petref2anat_xform
 
-    pvc_method = getattr(config.workflow, 'pvc_method', None)
-
     # Stage 4: Reference mask generation
     if config.workflow.ref_mask_name:
         config.loggers.workflow.info(
@@ -1397,38 +1393,20 @@ def init_pet_fit_wf(
             name='ds_refmask_wf',
         )
 
-        refmask_report_wf = init_refmask_report_wf(
-            output_dir=config.execution.petprep_dir,
-            ref_name=config.workflow.ref_mask_name,
-            name='refmask_report_wf',
-        )
-
-        gm_select = pe.Node(niu.Select(index=0), name='select_gm_probseg')
-
-        pet_ref_tacs_wf = init_pet_ref_tacs_wf(name='pet_ref_tacs_wf')
-        pet_ref_tacs_wf.inputs.inputnode.metadata = str(
-            Path(pet_file).with_suffix('').with_suffix('.json')
-        )
-        pet_ref_tacs_wf.inputs.inputnode.ref_mask_name = config.workflow.ref_mask_name
-
-        if pvc_method is None:
-            ds_ref_tacs = pe.Node(
-                DerivativesDataSink(
-                    base_directory=config.execution.petprep_dir,
-                    suffix='tacs',
-                    desc='preproc',
-                    label=config.workflow.ref_mask_name,
-                    allowed_entities=('label',),
-                    TaskName=metadata.get('TaskName'),
-                    **timing_parameters,
-                ),
-                name='ds_ref_tacs',
-                run_without_submitting=True,
-                mem_gb=config.DEFAULT_MEMORY_MIN_GB,
-            )
-            ds_ref_tacs.inputs.source_file = pet_file
-
-        workflow.connect([(inputnode, gm_select, [('t1w_tpms', 'inlist')])])
+        if needs_aparcaseg(
+            config.workflow.seg, config.workflow.ref_mask_name, config.workflow.ref_mask_index
+        ):
+            workflow.connect([
+                (inputnode, refmask_wf, [('aparcaseg_file', 'inputnode.aparcaseg_file')]),
+                (inputnode, ds_refmask_wf, [('aparcaseg_source', 'inputnode.aparcaseg_source')]),
+            ])  # fmt:skip
+        else:
+            gm_select = pe.Node(niu.Select(index=0), name='select_gm_probseg')
+            workflow.connect([
+                (inputnode, gm_select, [('t1w_tpms', 'inlist')]),
+                (gm_select, refmask_wf, [('out', 'inputnode.gm_probseg')]),
+                (gm_select, ds_refmask_wf, [('out', 'inputnode.source_files')]),
+            ])  # fmt:skip
 
         workflow.connect(
             [
@@ -1438,11 +1416,6 @@ def init_pet_fit_wf(
                     [
                         ('segmentation', 'inputnode.seg_file'),
                     ],
-                ),
-                (
-                    gm_select,
-                    refmask_wf,
-                    [('out', 'inputnode.gm_probseg')],
                 ),
                 (
                     refmask_wf,
@@ -1467,69 +1440,14 @@ def init_pet_fit_wf(
                     ],
                 ),
                 (
-                    gm_select,
-                    ds_refmask_wf,
-                    [
-                        ('out', 'inputnode.source_files'),
-                    ],
-                ),
-                (
-                    petref_buffer,
-                    refmask_report_wf,
-                    [
-                        ('pet_file', 'inputnode.source_file'),
-                        ('petref', 'inputnode.petref'),
-                    ],
-                ),
-                (
-                    refmask_wf,
-                    refmask_report_wf,
-                    [
-                        ('outputnode.refmask_file', 'inputnode.refmask'),
-                    ],
-                ),
-                (
-                    refmask_report_wf,
-                    func_fit_reports_wf,
-                    [
-                        ('outputnode.refmask_report', 'inputnode.refmask_report'),
-                    ],
-                ),
-                (
                     outputnode,
                     func_fit_reports_wf,
                     [
                         ('refmask', 'inputnode.refmask'),
                     ],
                 ),
-                (
-                    petref_buffer,
-                    pet_ref_tacs_wf,
-                    [
-                        ('pet_file', 'inputnode.pet_anat'),
-                    ],
-                ),
-                (
-                    refmask_wf,
-                    pet_ref_tacs_wf,
-                    [
-                        ('outputnode.refmask_file', 'inputnode.mask_file'),
-                    ],
-                ),
             ]
         )
-        if pvc_method is None:
-            workflow.connect(
-                [
-                    (
-                        pet_ref_tacs_wf,
-                        ds_ref_tacs,
-                        [
-                            ('outputnode.timeseries', 'in_file'),
-                        ],
-                    ),
-                ]
-            )
     else:
         config.loggers.workflow.info('PET Stage 4: Reference mask generation skipped')
 
