@@ -84,14 +84,23 @@ jobs:
           sudo apt update
           sudo apt install -y --no-install-recommends graphviz
       - name: Install ANTs for PET-only registration tests
+        id: ants
         if: matrix.python-version == '3.12' && matrix.dependencies == 'latest'
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39  # v3
+        with:
+          environment-name: ants
+          create-args: --override-channels -c conda-forge ants=2.6
+          init-shell: none
+      - name: Expose ANTs commands to tox
+        if: steps.ants.outcome == 'success'
+        env:
+          ANTS_PREFIX: ${{ steps.ants.outputs.environment-path }}
         run: |
-          "$CONDA/bin/conda" create -y -p "$RUNNER_TEMP/ants" --override-channels -c conda-forge 'ants=2.6'
           # Expose the two commands without changing the Python interpreter used by tox.
           mkdir "$RUNNER_TEMP/ants-bin"
           for cmd in antsRegistration antsApplyTransforms; do
-            "$RUNNER_TEMP/ants/bin/$cmd" --help > /dev/null
-            ln -s "$RUNNER_TEMP/ants/bin/$cmd" "$RUNNER_TEMP/ants-bin/$cmd"
+            "${ANTS_PREFIX:?}/bin/$cmd" --help > /dev/null
+            ln -s "$ANTS_PREFIX/bin/$cmd" "$RUNNER_TEMP/ants-bin/$cmd"
           done
           echo "$RUNNER_TEMP/ants-bin" >> "$GITHUB_PATH"
       - name: Install the latest version of uv
