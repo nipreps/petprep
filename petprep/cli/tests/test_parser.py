@@ -88,6 +88,39 @@ def test_submm_recon_flags(tmp_path):
         parser.parse_args(base_args + ['--submm-recon', '--no-submm-recon'])
 
 
+@pytest.mark.parametrize(
+    'seg', ['Buckner20117Networks', 'Buckner201117Networks', 'Diedrichsen2009']
+)
+def test_cerebellar_atlas_adds_template_space(tmp_path, minimal_bids, monkeypatch, seg):
+    """Selecting a cerebellar atlas requests its registration template."""
+    _reset_config()
+    monkeypatch.setattr(_version, 'check_latest', lambda: None)
+    monkeypatch.setattr(_version, 'is_flagged', lambda: (False, None))
+    try:
+        parse_args(
+            args=[
+                str(minimal_bids),
+                str(tmp_path / 'out'),
+                'participant',
+                '--seg',
+                seg,
+                '--output-spaces',
+                'T1w',
+                '--skip-bids-validation',
+                '--notrack',
+                '-w',
+                str(tmp_path / 'work'),
+            ]
+        )
+
+        assert config.workflow.seg == seg
+        refs = config.execution.output_spaces.references
+        assert any(ref.space == 'T1w' for ref in refs)
+        assert any(ref.space == 'MNI152NLin6Asym' and ref.spec['res'] == 1 for ref in refs)
+    finally:
+        _reset_config()
+
+
 def test_pet2anat_identity_method(tmp_path):
     datapath = tmp_path / 'data'
     datapath.mkdir()
@@ -944,6 +977,44 @@ def test_reference_mask_options(tmp_path, minimal_bids, monkeypatch, capsys):
     assert config.workflow.seg == 'aparcaseg'
     assert config.workflow.ref_mask_name == 'cc'
     _reset_config()
+
+
+def test_inferior_cerebellum_reference_name(tmp_path, minimal_bids, monkeypatch, capsys):
+    monkeypatch.setattr(_version, 'check_latest', lambda: None)
+    monkeypatch.setattr(_version, 'is_flagged', lambda: (False, None))
+    args = [
+        str(minimal_bids),
+        str(tmp_path / 'out'),
+        'participant',
+        '-w',
+        str(tmp_path / 'work'),
+        '--skip-bids-validation',
+        '--notrack',
+        '--ref-name',
+        'inferiorcerebellum',
+    ]
+    _reset_config()
+    try:
+        with pytest.raises(SystemExit):
+            parse_args(args=args)
+        assert 'only for --seg Diedrichsen2009' in capsys.readouterr().err
+
+        atlas_args = [*args, '--seg', 'Diedrichsen2009']
+        with pytest.raises(SystemExit):
+            parse_args(args=[*atlas_args, '--fs-no-reconall'])
+        assert 'requires FreeSurfer cerebellar cortex labels' in capsys.readouterr().err
+
+        parse_args(args=atlas_args)
+        assert config.workflow.seg == 'Diedrichsen2009'
+        assert config.workflow.ref_mask_name == 'inferiorcerebellum'
+
+        parse_args(args=[*atlas_args, '--fs-no-reconall', '--ref-mask-index', '7'])
+        assert config.workflow.ref_mask_index == (7,)
+
+        parse_args(args=atlas_args)
+        assert config.workflow.ref_mask_index is None
+    finally:
+        _reset_config()
 
 
 def test_reference_mask_validation_edge_cases(tmp_path, minimal_bids, monkeypatch, capsys):

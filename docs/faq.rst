@@ -368,6 +368,10 @@ the specific analysis.
 Reference masks should match the selected segmentation.
 Predefined masks such as ``cerebellum``, ``neocortex`` and ``thalamus`` are
 defined for ``--seg gtm``, while ``semiovale`` is defined for ``--seg wm``.
+For the inferior cerebellar gray matter reference used with flortaucipir, select
+``--seg Diedrichsen2009 --ref-name inferiorcerebellum`` and enable FreeSurfer.
+The :ref:`reference region mask documentation <cli_refmask>` describes the atlas
+labels and how PETPrep restricts the mask to each participant's cerebellar cortex.
 For custom reference regions, provide both ``--ref-mask-name`` and
 ``--ref-mask-index`` using label indices from the corresponding
 ``*_seg-<segmentation>_morph.tsv`` file.

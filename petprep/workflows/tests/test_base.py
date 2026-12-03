@@ -190,11 +190,50 @@ def test_segmentation_shared_across_runs(multisession_bids_root):
         assert all('_seg_wf' not in n for n in pet_node.list_node_names())
 
 
-def test_segmentation_boilerplate_mentions_atlas_reference():
-    desc = _build_segmentation_boilerplate('MASSP20')
+def test_inferior_cerebellum_subject_workflow(bids_root):
+    with mock_config(bids_dir=bids_root):
+        config.workflow.seg = 'Diedrichsen2009'
+        config.workflow.ref_mask_name = 'inferiorcerebellum'
+        wf = init_single_subject_wf('01')
+    graph = generate_expanded_graph(wf._create_flat_graph())
+
+    extract = next(node for node in graph if node.name == 'extract_refregion')
+    sources = {
+        field: src
+        for src in graph.predecessors(extract)
+        for _, field in graph[src][extract]['connect']
+    }
+    assert sources['seg_file'].name == 'ds_Diedrichsen2009seg'
+    assert sources['aparcaseg_file'].fullname.endswith('segs_to_native_wf_aparc_aseg.resample')
+    assert sources['aparcaseg_file'].inputs.interp == 'nearest'
+    sink = next(node for node in graph if node.name == 'ds_refmask')
+    assert sink.inputs.label == 'inferiorcerebellum'
+    assert ('refmask_file', 'in_file') in graph[extract][sink]['connect']
+    provenance = next(node for node in graph.predecessors(sink) if node.name == 'sources')
+    assert any(
+        src.fullname.endswith('segs_to_native_wf_aparc_aseg.select_seg')
+        for src in graph.predecessors(provenance)
+    )
+
+
+@pytest.mark.parametrize(
+    ('seg', 'citation'),
+    [
+        ('MASSP20', '[@massp20]'),
+        ('HOCPA', '[@hocpa]'),
+        ('Schaefer2018100Parcels7Networks', '[@schaefer2018]'),
+        ('Buckner20117Networks', '[@buckner2011]'),
+        ('Buckner201117Networks', '[@buckner2011]'),
+        ('Diedrichsen2009', '[@diedrichsen2009; @diedrichsen2011]'),
+    ],
+)
+def test_segmentation_boilerplate_mentions_atlas_reference(seg, citation):
+    desc = _build_segmentation_boilerplate(seg)
     assert 'atlas' in desc
+    assert f'``{seg}``' in desc
     assert 'warped into anatomical space' in desc
-    assert '[@massp20]' in desc
+    assert citation in desc
+    assert ('[@buckner2011]' in desc) == seg.startswith('Buckner2011')
 
 
 def test_pvc_boilerplate_includes_tool_reference():
@@ -214,6 +253,16 @@ def test_reference_mask_boilerplate_semiovale_citation():
     desc = _build_reference_mask_boilerplate('semiovale', None)
     assert 'centrum semiovale white matter' in desc
     assert '[@doi:10.1177/0271678X261441071]' in desc
+
+
+def test_inferior_cerebellum_boilerplate():
+    desc = _build_reference_mask_boilerplate('inferiorcerebellum', None, extract_tac=False)
+    assert '[@baker2017inferior]' in desc
+    assert '8 mm FWHM' in desc
+    assert 'time-activity curve' not in desc
+    custom = _build_reference_mask_boilerplate('inferiorcerebellum', (6, 8))
+    assert 'segmentation labels (6, 8)' in custom
+    assert '[@baker2017inferior]' not in custom
 
 
 def test_reference_mask_boilerplate_custom_labels():

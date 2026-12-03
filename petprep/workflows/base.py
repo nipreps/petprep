@@ -52,6 +52,9 @@ def _build_segmentation_boilerplate(seg: str) -> str:
     atlas_citations = {
         'MASSP20': ' [@massp20].',
         'HOCPA': ' [@hocpa].',
+        'Buckner20117Networks': ' [@buckner2011].',
+        'Buckner201117Networks': ' [@buckner2011].',
+        'Diedrichsen2009': ' [@diedrichsen2009; @diedrichsen2011].',
     }
 
     if seg in atlas_config:
@@ -80,28 +83,34 @@ def _build_pvc_boilerplate(pvc_tool: str, pvc_method: str, pvc_psf: tuple[float,
 
 
 def _build_reference_mask_boilerplate(
-    ref_mask_name: str, ref_mask_index: tuple[int, ...] | None
+    ref_mask_name: str, ref_mask_index: tuple[int, ...] | None, *, extract_tac: bool = True
 ) -> str:
     """Compose reference-mask boilerplate text."""
     if ref_mask_index:
-        return (
+        description = (
             f' A reference region mask for ``{ref_mask_name}`` was generated using '
-            f'segmentation labels {ref_mask_index}, and the corresponding time-activity '
-            'curve was extracted.'
+            f'segmentation labels {ref_mask_index}.'
         )
-
-    if ref_mask_name == 'semiovale':
-        return (
+    elif ref_mask_name == 'inferiorcerebellum':
+        description = (
+            ' An inferior cerebellar gray matter reference mask was generated in anatomical '
+            'space using the atlas partitions described by Baker et al. [@baker2017inferior]. '
+            'The inferior and superior Diedrichsen masks were smoothed at 8 mm FWHM. '
+            'FreeSurfer cerebellar cortex voxels with greater inferior than superior weight '
+            'formed the reference region.'
+        )
+    elif ref_mask_name == 'semiovale':
+        description = (
             ' A predefined reference region mask for ``semiovale`` was generated in '
-            'centrum semiovale white matter, and the corresponding time-activity curve '
-            'was extracted following the optimized reference-region strategy for '
-            '[11C]UCB-J described by Khattar et al. [@doi:10.1177/0271678X261441071].'
+            'centrum semiovale white matter following the optimized reference-region strategy '
+            'for [11C]UCB-J described by Khattar et al. [@doi:10.1177/0271678X261441071].'
         )
+    else:
+        description = f' A predefined reference region mask for ``{ref_mask_name}`` was generated.'
 
-    return (
-        f' A predefined reference region mask for ``{ref_mask_name}`` was generated, '
-        'and the corresponding time-activity curve was extracted.'
-    )
+    if extract_tac:
+        description += ' The corresponding time-activity curve was extracted.'
+    return description
 
 
 def init_petprep_wf():
@@ -263,11 +272,13 @@ def init_single_subject_wf(subject_id: str, session_id: str | list[str] | None =
         init_hcp_morphometrics_wf,
         init_morph_grayords_wf,
         init_resample_surfaces_wf,
+        init_segs_to_native_wf,
     )
 
     from petprep.interfaces.segmentation import ensure_mcr2019b_available
     from petprep.utils.bids import collect_subject_data
     from petprep.workflows.pet.base import init_pet_wf
+    from petprep.workflows.pet.reference_mask import needs_aparcaseg
     from petprep.workflows.pet.segmentation import init_segmentation_wf
 
     ses_str = _stringify_sessions(session_id)
@@ -666,6 +677,21 @@ It is released under the [CC0]\
     if config.workflow.anat_only:
         return clean_datasinks(workflow)
 
+    # Share the participant's T1w-aligned cerebellar cortex labels across PET runs.
+    aparcaseg_wf = None
+    if needs_aparcaseg(
+        config.workflow.seg, config.workflow.ref_mask_name, config.workflow.ref_mask_index
+    ):
+        aparcaseg_wf = init_segs_to_native_wf(segmentation='aparc_aseg')
+        workflow.connect([
+            (anat_fit_wf, aparcaseg_wf, [
+                ('outputnode.t1w_preproc', 'inputnode.in_file'),
+                ('outputnode.subjects_dir', 'inputnode.subjects_dir'),
+                ('outputnode.subject_id', 'inputnode.subject_id'),
+                ('outputnode.fsnative2t1w_xfm', 'inputnode.fsnative2anat_xfm'),
+            ]),
+        ])  # fmt:skip
+
     # Append the PET section to the existing anatomical excerpt
     # That way we do not need to filter down the number of PET datasets
     pet_pre_desc = f"""
@@ -684,7 +710,9 @@ anatomical image. {_build_segmentation_boilerplate(config.workflow.seg)}"""
 
     if config.workflow.ref_mask_name:
         pet_pre_desc += _build_reference_mask_boilerplate(
-            config.workflow.ref_mask_name, config.workflow.ref_mask_index
+            config.workflow.ref_mask_name,
+            config.workflow.ref_mask_index,
+            extract_tac=config.workflow.level == 'full',
         )
 
     pet_pre_desc += '\n'
@@ -715,6 +743,14 @@ anatomical image. {_build_segmentation_boilerplate(config.workflow.seg)}"""
             continue
 
         pet_wf.__desc__ = pet_pre_desc + (pet_wf.__desc__ or '')
+
+        if aparcaseg_wf is not None:
+            workflow.connect([
+                (aparcaseg_wf, pet_wf, [
+                    ('outputnode.out_file', 'inputnode.aparcaseg_file'),
+                    ('select_seg.out', 'inputnode.aparcaseg_source'),
+                ]),
+            ])  # fmt:skip
 
         workflow.connect([
             (anat_fit_wf, pet_wf, [

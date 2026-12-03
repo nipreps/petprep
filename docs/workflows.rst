@@ -571,8 +571,8 @@ Segmentation workflows
 *PETPrep* ships with optional segmentation routines that can be selected via
 the ``--seg`` command-line argument. Supported values include ``gtm`` (the
 default), ``brainstem``, ``thalamicNuclei``, ``hippocampusAmygdala``, ``wm``,
-``raphe`` and ``limbic``. Atlas-based segmentations may also be selected with
-``--seg``; these include ``HOCPA``, ``MASSP20`` and the
+``raphe`` and ``limbic``. Atlas choices for ``--seg`` include ``HOCPA``,
+``MASSP20``, the ``Diedrichsen2009`` cerebellar atlas, and the
 ``Schaefer2018<N>Parcels7Networks`` and
 ``Schaefer2018<N>Parcels17Networks`` variants described in :doc:`usage`.
 

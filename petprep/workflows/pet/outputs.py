@@ -158,8 +158,6 @@ def init_func_fit_reports_wf(
         Reportlet from input data validation
     ref_name
         Name of the reference region mask
-    refmask_report
-        Reportlet showing the reference region mask
 
     """
     from nireports.interfaces.reporting.base import (
@@ -187,8 +185,6 @@ def init_func_fit_reports_wf(
     ]
     if atlas_name:
         inputfields.extend(['segmentation', 'dseg_tsv'])
-    if ref_name:
-        inputfields.append('refmask_report')
     inputnode = pe.Node(niu.IdentityInterface(fields=inputfields), name='inputnode')
 
     ds_summary = pe.Node(
@@ -212,20 +208,6 @@ def init_func_fit_reports_wf(
         run_without_submitting=True,
         mem_gb=config.DEFAULT_MEMORY_MIN_GB,
     )
-
-    if ref_name:
-        ds_refmask_report = pe.Node(
-            DerivativesDataSink(
-                base_directory=output_dir,
-                desc='ref',
-                label=ref_name,
-                datatype='figures',
-                allowed_entities=('label',),
-            ),
-            name='ds_report_refmask',
-            run_without_submitting=True,
-            mem_gb=config.DEFAULT_MEMORY_MIN_GB,
-        )
 
     # Resample anatomical references into PET space for plotting
     t1w_petref = pe.Node(
@@ -316,10 +298,6 @@ def init_func_fit_reports_wf(
     ])
     if ref_name:
         workflow.connect([
-            (inputnode, ds_refmask_report, [
-                ('source_file', 'source_file'),
-                ('refmask_report', 'in_file'),
-            ]),
             (inputnode, petref_refmask, [
                 ('refmask', 'input_image'),
                 ('report_pet', 'reference_image'),
@@ -569,7 +547,9 @@ def init_ds_refmask_wf(
     workflow = pe.Workflow(name=name)
 
     inputnode = pe.Node(
-        niu.IdentityInterface(fields=['source_files', 'anat_sources', 'segmentation', 'refmask']),
+        niu.IdentityInterface(
+            fields=['source_files', 'anat_sources', 'segmentation', 'refmask', 'aparcaseg_source']
+        ),
         name='inputnode',
     )
     outputnode = pe.Node(niu.IdentityInterface(fields=['refmask']), name='outputnode')
@@ -578,7 +558,7 @@ def init_ds_refmask_wf(
 
     sources = pe.Node(
         BIDSURI(
-            numinputs=1,
+            numinputs=2,
             dataset_links=config.execution.dataset_links,
             out_dir=str(output_dir),
         ),
@@ -606,6 +586,7 @@ def init_ds_refmask_wf(
             ('anat_sources', 'in3'),
         ]),
         (merge_source_files, sources, [('out', 'in1')]),
+        (inputnode, sources, [('aparcaseg_source', 'in2')]),
         (inputnode, ds_refmask, [
             ('refmask', 'in_file'),
         ]),

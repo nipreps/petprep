@@ -711,7 +711,9 @@ https://petprep.readthedocs.io/en/{currentv.base_version if is_release else 'lat
     g_refmask = parser.add_argument_group('Options for reference mask generation')
     g_refmask.add_argument(
         '--ref-mask-name',
-        help='Predefined reference regions. Pair with --ref-mask-index to define custom labels.',
+        '--ref-name',
+        help='Reference region name (e.g., inferiorcerebellum with --seg Diedrichsen2009). '
+        'Pair with --ref-mask-index to define custom labels.',
     )
     g_refmask.add_argument(
         '--ref-mask-index',
@@ -992,10 +994,19 @@ def parse_args(args=None, namespace=None):
                 'for custom labels.'
             )
 
+        preset = seg_refmask_config[opts.ref_mask_name]
+        if 'cerebellar_cortex_indices' in preset and not config.workflow.run_reconall:
+            parser.error(
+                f'--ref-name {opts.ref_mask_name} requires FreeSurfer cerebellar cortex labels. '
+                'Remove --fs-no-reconall to generate or reuse a FreeSurfer reconstruction.'
+            )
+
     if opts.ref_mask_name is not None:
         config.workflow.ref_mask_name = opts.ref_mask_name
-    if opts.ref_mask_index is not None:
-        config.workflow.ref_mask_index = tuple(opts.ref_mask_index)
+        # Selecting a preset also clears custom indices inherited from a previous run.
+        config.workflow.ref_mask_index = (
+            tuple(opts.ref_mask_index) if opts.ref_mask_index else None
+        )
 
     if opts.pvc_tool is not None:
         config.workflow.pvc_tool = opts.pvc_tool

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import nibabel as nb
 import numpy as np
+import pytest
 from nipype.pipeline import engine as pe
 
 from ...data import load as load_data
@@ -176,3 +177,91 @@ def test_extract_refregion_cc_from_aparcaseg_config(tmp_path):
 
     assert out.sum() == 5
     assert out[2, 2, 2] == 0
+
+
+def test_inferior_cerebellum_atlas_partitions():
+    config = json.loads(load_data('reference_mask/config.json').read_text())
+    region = config['Diedrichsen2009']['inferiorcerebellum']
+    assert sorted(region['refmask_indices']) == [6, *range(8, 29), 33, 34]
+    assert sorted(region['superior_indices']) == [1, 2, 3, 4, 5, 7]
+    assert sorted(region['cerebellar_cortex_indices']) == [8, 47]
+    assert region['smooth_fwhm_mm'] == 8
+
+
+def test_inferior_cerebellum_in_subject_cortex(tmp_path):
+    affine = np.diag([2.0, 1.0, 3.0, 1.0])
+    labels = np.zeros((40, 80, 10), dtype=np.int16)
+    labels[14, 20, 5] = 6  # Vermis VI, inferior partition
+    labels[18, 20, 5] = 7  # Right VI, superior partition
+    cortex = np.zeros_like(labels)
+    cortex[15, 20, 5] = 8  # Left cortex, closer to inferior
+    cortex[14, 21, 5] = 47  # Right cortex, closer to inferior
+    cortex[16, 20, 5] = 8  # Midpoint, positive tied scores
+    cortex[17, 20, 5] = 47  # Closer to superior
+    cortex[0, 0, 0] = 8  # Both scores zero
+    cortex[14, 20, 5] = 7  # Left cerebellar white matter
+    cortex[14, 19, 5] = 46  # Right cerebellar white matter
+    cortex[15, 19, 5] = 3  # Cerebral cortex
+
+    # At the inferior seed, two superior seeds 4 and 6 mm away have less
+    # combined weight for an 8 mm FWHM. Ignoring the x voxel size flips the result.
+    labels[20, 60, 5] = 17
+    labels[18, 60, 5] = 1
+    labels[23, 60, 5] = 2
+    cortex[20, 60, 5] = 47
+    seg_file = tmp_path / 'atlas.nii.gz'
+    aparc_file = tmp_path / 'aparc+aseg.nii.gz'
+    nb.Nifti1Image(labels, affine).to_filename(seg_file)
+    nb.Nifti1Image(cortex, affine).to_filename(aparc_file)
+    result = ExtractRefRegion(
+        seg_file=str(seg_file),
+        aparcaseg_file=str(aparc_file),
+        config_file=str(load_data('reference_mask/config.json')),
+        segmentation_type='Diedrichsen2009',
+        region_name='inferiorcerebellum',
+    ).run(cwd=tmp_path)
+
+    expected = np.zeros_like(labels)
+    expected[15, 20, 5] = 1
+    expected[14, 21, 5] = 1
+    expected[20, 60, 5] = 1
+    image = nb.load(result.outputs.refmask_file)
+    np.testing.assert_array_equal(image.get_fdata(), expected)
+    np.testing.assert_allclose(image.affine, affine)
+
+
+@pytest.mark.parametrize('problem', ['missing', 'shape', 'affine'])
+def test_inferior_cerebellum_requires_aligned_cortex(tmp_path, problem):
+    seg_file = _create_seg(tmp_path)
+    interface = ExtractRefRegion(
+        seg_file=str(seg_file),
+        config_file=str(load_data('reference_mask/config.json')),
+        segmentation_type='Diedrichsen2009',
+        region_name='inferiorcerebellum',
+    )
+    if problem != 'missing':
+        shape = (5, 5, 6) if problem == 'shape' else (5, 5, 5)
+        affine = np.eye(4)
+        if problem == 'affine':
+            affine[0, 3] = 2
+        aparc_file = tmp_path / 'aparc+aseg.nii.gz'
+        nb.Nifti1Image(np.full(shape, 8, dtype=np.uint8), affine).to_filename(aparc_file)
+        interface.inputs.aparcaseg_file = str(aparc_file)
+    message = 'requires a FreeSurfer aparc' if problem == 'missing' else 'same anatomical grid'
+    with pytest.raises(ValueError, match=message):
+        interface.run(cwd=tmp_path)
+
+
+def test_inferior_cerebellum_override_uses_atlas_labels(tmp_path):
+    seg_file = _create_seg(tmp_path)
+    result = ExtractRefRegion(
+        seg_file=str(seg_file),
+        config_file=str(load_data('reference_mask/config.json')),
+        segmentation_type='Diedrichsen2009',
+        region_name='inferiorcerebellum',
+        override_indices=[2],
+    ).run(cwd=tmp_path)
+
+    np.testing.assert_array_equal(
+        nb.load(result.outputs.refmask_file).get_fdata(), nb.load(seg_file).get_fdata() == 2
+    )

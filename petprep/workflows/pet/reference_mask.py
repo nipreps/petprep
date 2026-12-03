@@ -33,6 +33,15 @@ from petprep.interfaces.reference_mask import ExtractRefRegion
 from petprep.utils.reference_mask import mask_to_stats
 
 
+def needs_aparcaseg(segmentation, ref_mask_name, ref_mask_index):
+    """Whether reference extraction needs the participant's cerebellar cortex labels."""
+    return (
+        segmentation == 'Diedrichsen2009'
+        and ref_mask_name == 'inferiorcerebellum'
+        and not ref_mask_index
+    )
+
+
 def init_pet_refmask_wf(
     *,
     segmentation: str,
@@ -47,7 +56,7 @@ def init_pet_refmask_wf(
     workflow = pe.Workflow(name=name)
 
     inputnode = pe.Node(
-        IdentityInterface(fields=['seg_file', 'gm_probseg']),
+        IdentityInterface(fields=['seg_file', 'gm_probseg', 'aparcaseg_file']),
         name='inputnode',
     )
     outputnode = pe.Node(
@@ -97,6 +106,7 @@ def init_pet_refmask_wf(
                 [
                     ('seg_file', 'seg_file'),
                     ('gm_probseg', 'gm_probseg'),
+                    ('aparcaseg_file', 'aparcaseg_file'),
                 ],
             ),
             (

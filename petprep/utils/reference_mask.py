@@ -1,5 +1,6 @@
 import nibabel as nib
 import numpy as np
+from nibabel.processing import fwhm2sigma
 from scipy.ndimage import gaussian_filter
 from skimage.morphology import ball, binary_dilation, binary_erosion
 
@@ -8,6 +9,7 @@ def generate_reference_region(
     seg_img: nib.Nifti1Image,
     config: dict,
     gm_probseg_img: nib.Nifti1Image | None = None,
+    aparcaseg_img: nib.Nifti1Image | None = None,
 ) -> nib.Nifti1Image:
     """Generate a reference region using a flexible config.
 
@@ -20,6 +22,10 @@ def generate_reference_region(
         - target_volume_ml (float, optional): Keep only the top N voxels by smoothed value.
         - gm_prob_threshold (float, optional): Threshold the final mask using a
           gray matter probability map. Requires ``gm_probseg_img``.
+        - superior_indices (list[int], optional): Compare the smoothed inferior
+          (``refmask_indices``) and superior atlas masks at ``smooth_fwhm_mm``.
+          Retain inferior-dominant voxels within ``cerebellar_cortex_indices``
+          of the participant's aligned FreeSurfer ``aparcaseg_img``.
 
     Returns:
         nib.Nifti1Image: Final reference mask.
@@ -33,6 +39,23 @@ def generate_reference_region(
 
     # Step 1: Create binary target mask
     mask = np.isin(data, config['refmask_indices']).astype(np.uint8)
+
+    if 'superior_indices' in config:
+        if aparcaseg_img is None:
+            raise ValueError(
+                'The inferior cerebellum preset requires a FreeSurfer aparc+aseg image'
+            )
+        if aparcaseg_img.shape != seg_img.shape or not np.allclose(aparcaseg_img.affine, affine):
+            raise ValueError('The aparc+aseg image and atlas must be on the same anatomical grid')
+
+        # Baker et al. assign each cerebellar cortex voxel to the partition
+        # with greater local support, including cortex just outside the atlas.
+        sigma = fwhm2sigma(config['smooth_fwhm_mm']) / np.asarray(zooms)
+        superior = np.isin(data, config['superior_indices'])
+        inferior_weight = gaussian_filter(mask, sigma, output=np.float32, mode='constant')
+        superior_weight = gaussian_filter(superior, sigma, output=np.float32, mode='constant')
+        cortex = np.isin(np.asanyarray(aparcaseg_img.dataobj), config['cerebellar_cortex_indices'])
+        mask = (cortex & (inferior_weight > superior_weight)).astype(np.uint8)
 
     # Step 2: Optional erosion
     if 'erode_by_voxels' in config and config['erode_by_voxels'] > 0:

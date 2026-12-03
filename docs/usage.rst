@@ -420,8 +420,11 @@ Segmentation
 *PETPrep* can segment the brain into different brain regions and extract time activity curves from these regions.
 The ``--seg`` flag selects the segmentation method to use.
 Available options are ``gtm`` (default) whole-brain segmentation from FreeSurfer, ``brainstem``, ``wm`` (white matter), ``aparcaseg`` (FreeSurfer ``aparc+aseg.mgz``), ``thalamicNuclei``, ``hippocampusAmygdala``, ``raphe``, and ``limbic``.
-The `Atlas Segmentation`_ section lists the TemplateFlow atlases accepted by
-``--seg`` in both workflows.
+Atlas choices include ``HOCPA`` (Harvard-Oxford), ``MASSP20`` (subcortical),
+``Diedrichsen2009`` (cerebellar), and the Schaefer 2018 and Buckner 2011
+variants listed in `Atlas Segmentation`_. Selecting an atlas adds its template
+to ``--output-spaces``. *PETPrep* warps the atlas image into anatomical space
+and uses its label table to name the regions.
 The ``gtm`` segmentation is a whole-brain segmentation that includes the
 cerebral cortex, subcortical structures, and cerebellum.
 
@@ -445,7 +448,9 @@ To run the segmentation with the default ``gtm`` method, use: ::
 Atlas Segmentation
 ------------------
 
-PETPrep supports the following atlas segmentations.
+PETPrep retrieves atlas images and label tables from TemplateFlow. If the
+local index has no matching file and TemplateFlow automatic updates are
+enabled, PETPrep refreshes the index and retries the lookup.
 
 ``HOCPA`` : the Harvard-Oxford cortical and subcortical atlas (HOCPA)
 
@@ -476,11 +481,49 @@ an atlas with ``--seg`` automatically adds its template to ``--output-spaces``
 and warps the atlas image into anatomical space. PET-only processing instead
 fetches the atlas image in each requested output space. For more information
 about these atlases, see their respective publications:
+``Buckner20117Networks`` and ``Buckner201117Networks`` : the Buckner 2011
+cerebellar parcellations with **7 or 17 networks**, respectively. Both are
+retrieved from TemplateFlow in ``MNI152NLin6Asym`` space at **1 mm** resolution,
+using the ``seg-7n`` or ``seg-17n`` segmentation and its matching label table.
+The warped atlas is constrained by the anatomical brain mask to preserve
+cerebellar coverage. Selecting either variant adds the Buckner et al. (2011)
+reference to the methods boilerplate.
+
+For example, to extract cerebellar time-activity curves with the 17-network atlas: ::
+
+    $ petprep /data/bids_root /out participant --seg Buckner201117Networks
+
+``Diedrichsen2009`` labels 34 anatomical regions across the cerebellar lobules
+and deep cerebellar nuclei. PETPrep uses the 1 mm atlas and matching label
+table from TemplateFlow's ``MNI152NLin6Asym`` template. To extract regional
+time-activity curves with this atlas::
+
+    $ petprep /data/bids_root /out participant --seg Diedrichsen2009
+
+``MASSP20`` is the MASSP20 subcortical atlas.
 
 .. figure:: _static/atlas_MASSP20.svg
 
 References
 ~~~~~~~~~~
+
+**Buckner2011 cerebellar atlas variants**
+
+Buckner, R. L., Krienen, F. M., Castellanos, A., Diaz, J. C. & Yeo, B. T.
+(2011). The organization of the human cerebellum estimated by intrinsic
+functional connectivity. *J Neurophysiol* 106, 2322–2345.
+doi: `10.1152/jn.00339.2011 <https://doi.org/10.1152/jn.00339.2011>`_.
+
+**Diedrichsen2009**
+
+Diedrichsen J, Balsters JH, Flavell J, Cussans E, Ramnani N (2009).
+A probabilistic MR atlas of the human cerebellum. *NeuroImage* 46, 39–46.
+`10.1016/j.neuroimage.2009.01.045 <https://doi.org/10.1016/j.neuroimage.2009.01.045>`_.
+
+Diedrichsen J, Maderwald S, Küper M, Thürling M, Rabe K, Gizewski ER,
+Ladd ME, Timmann D (2011). Imaging the deep cerebellar nuclei: A probabilistic
+atlas and normalization procedure. *NeuroImage* 54, 1786–1794.
+`10.1016/j.neuroimage.2010.10.035 <https://doi.org/10.1016/j.neuroimage.2010.10.035>`_.
 
 **MASSP20**
 
@@ -558,13 +601,17 @@ the ``petpvc`` implementation can use any segmentation method.
 
 Reference region masks
 ----------------------
-*PETPrep* can build masks and time activity curves for reference regions used in pharmacokinetic quantification.
-Use ``--ref-mask-name`` to select a predefined region and
-``--ref-mask-index`` to override the label indices.
+*PETPrep* builds anatomical reference masks for pharmacokinetic quantification.
+At the default ``--level full``, it also extracts the mean activity in the mask
+for each frame of the registered PET series.
+Use ``--ref-mask-name`` to select a predefined region.
+To define a custom region, also supply the label indices with ``--ref-mask-index``.
 
-The available masks are and do not require ``--ref-mask-index`` to be specified:
+The following presets supply their own label indices.
 
 - ``cerebellum``: Cerebellar gray matter (requires the ``--seg gtm`` option).
+- ``inferiorcerebellum`` selects inferior cerebellar gray matter and requires
+  ``--seg Diedrichsen2009`` and FreeSurfer reconstruction.
 - ``semiovale``: White matter in the centrum semiovale (requires the ``--seg wm`` option).
 - ``neocortex``: Neocortical gray matter (requires the ``--seg gtm`` option).
 - ``thalamus``: Thalamic gray matter (requires the ``--seg gtm`` option).
@@ -572,6 +619,18 @@ The available masks are and do not require ``--ref-mask-index`` to be specified:
 
 The presets are defined in ``petprep/data/reference_mask/config.json``.
 
+For example, to extract the inferior cerebellar gray matter reference used in
+flortaucipir tau PET studies::
+
+    $ petprep /data/bids_root /out participant --seg Diedrichsen2009 --ref-name inferiorcerebellum
+
+In the participant's T1w space, PETPrep uses Diedrichsen atlas labels 6,
+8–28 (inclusive), 33 and 34 for the inferior cerebellum and labels 1–5 and
+7 for the superior cerebellum. It smooths each binary mask with an 8 mm FWHM
+Gaussian kernel, then keeps voxels in the left or right FreeSurfer cerebellar
+cortex (labels 8 and 47) where the inferior mask has the greater smoothed value.
+This follows the anatomical reference region described by
+`Baker et al. (2017) <https://doi.org/10.1016/j.dib.2017.10.024>`_.
 
 When a reference mask is created, *PETPrep* also generates a TSV table
 ``label-<name>_desc-ref_morph.tsv`` saved under the ``anat/`` derivatives folder. This

@@ -381,7 +381,7 @@ def test_pet_reference_utilities(tmp_path: Path):
 
 @pytest.mark.parametrize('pvc_method', [None, 'gtm'])
 def test_refmask_report_connections(bids_root: Path, tmp_path: Path, pvc_method):
-    """Ensure the reference mask report is passed to the reports workflow."""
+    """Fit the mask and pass it to the registered PET/T1w report."""
     pet_series = [str(bids_root / 'sub-01' / 'pet' / 'sub-01_task-rest_run-1_pet.nii.gz')]
     img = nb.Nifti1Image(np.zeros((2, 2, 2, 2)), np.eye(4))
     for path in pet_series:
@@ -436,19 +436,10 @@ def test_refmask_report_connections(bids_root: Path, tmp_path: Path, pvc_method)
     edge_prob = wf._graph.get_edge_data(gm_node, wf.get_node('pet_refmask_wf'))
     assert ('out', 'inputnode.gm_probseg') in edge_prob['connect']
 
-    assert any(name.startswith('pet_ref_tacs_wf') for name in wf.list_node_names())
-    if pvc_method is None:
-        assert 'ds_ref_tacs' in wf.list_node_names()
-        ds_tacs = wf.get_node('ds_ref_tacs')
-        assert ds_tacs.inputs.label == 'cerebellum'
-        assert 'label' in ds_tacs.interface._allowed_entities
-        assert 'seg' not in ds_tacs.interface._allowed_entities
-        assert not hasattr(ds_tacs.inputs, 'seg')
-        assert ds_tacs.inputs.desc == 'preproc'
-        edge_tacs = wf._graph.get_edge_data(wf.get_node('pet_ref_tacs_wf'), ds_tacs)
-        assert ('outputnode.timeseries', 'in_file') in edge_tacs['connect']
-    else:
-        assert 'ds_ref_tacs' not in wf.list_node_names()
+    node_names = wf.list_node_names()
+    assert not any(name.startswith('pet_ref_tacs_wf') for name in node_names)
+    assert 'ds_ref_tacs' not in node_names
+    assert not any(name.startswith('refmask_report_wf') for name in node_names)
 
 
 def test_pet_fit_stage1_inclusion(bids_root: Path, tmp_path: Path):
@@ -1970,7 +1961,7 @@ def test_refmask_reports_omitted(bids_root: Path, tmp_path: Path):
     with mock_config(bids_dir=bids_root):
         wf = init_pet_fit_wf(pet_series=pet_series, precomputed={}, omp_nthreads=1)
 
-    assert 'func_fit_reports_wf.ds_report_refmask' not in wf.list_node_names()
+    assert 'func_fit_reports_wf.ds_pet_t1_refmask_report' not in wf.list_node_names()
 
 
 def test_crop_nodes_present(bids_root: Path, tmp_path: Path):
