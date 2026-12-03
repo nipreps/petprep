@@ -169,28 +169,18 @@ def test_segmentation_names_match_anatomical_workflow():
 
 
 def test_shared_templateflow_label_table(monkeypatch, tmp_path):
-    queries = []
+    import templateflow.api as tf
 
-    def get(**query):
-        queries.append(query)
-        return str(tmp_path / 'labels.tsv')
-
-    tf_api = types.SimpleNamespace(get=get)
-    monkeypatch.setitem(sys.modules, 'templateflow', types.SimpleNamespace(api=tf_api))
-    monkeypatch.setitem(sys.modules, 'templateflow.api', tf_api)
+    get = Mock(return_value=tmp_path / 'labels.tsv')
+    monkeypatch.setattr(tf, 'get', get)
     resources = atlas.templateflow_atlas_resources('HOCPA', 'MNI152NLin2009cAsym', {'res': 2})
     assert resources['segmentation']['template'] == 'MNI152NLin2009cAsym'
     assert resources['segmentation']['query']['desc'] == 'th25'
     assert resources['labels']['template'] == 'MNI152NLin6Asym'
     atlas._resolve_resource('MNI152NLin2009cAsym', resources['labels'])
-    assert queries == [
-        {
-            'template': 'MNI152NLin6Asym',
-            'atlas': 'HOCPA',
-            'suffix': 'dseg',
-            'extension': '.tsv',
-        }
-    ]
+    get.assert_called_once_with(
+        template='MNI152NLin6Asym', atlas='HOCPA', suffix='dseg', extension='.tsv'
+    )
     # Query generation must not alter the cached anatomical atlas configuration.
     assert 'space' not in atlas.load_atlas_config()['HOCPA']['segmentation']['query']
 

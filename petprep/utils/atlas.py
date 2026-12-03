@@ -107,9 +107,7 @@ def templateflow_atlas_resources(
             )
         query = resource.get('query')
         if not isinstance(query, dict):
-            raise TypeError(
-                f'PET-only --seg {atlas_name} is missing a TemplateFlow {name} query.'
-            )
+            raise TypeError(f'PET-only --seg {atlas_name} is missing a TemplateFlow {name} query.')
         resource_template = resource.get('template', template)
         if name == 'segmentation':
             if resource_template != template or query.get('template', template) != template:

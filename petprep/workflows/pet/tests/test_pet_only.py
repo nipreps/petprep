@@ -42,6 +42,8 @@ def _write_motion_cache(directory, source, nframes=3, desc=True):
 
 @pytest.fixture
 def pet_only_config(tmp_path, minimal_bids):
+    # Start with this dataset's BIDS layout even if an earlier test built a workflow.
+    _reset_config()
     (minimal_bids / 'sub-01/anat/sub-01_T1w.nii.gz').unlink()
     try:
         parse_args(
@@ -267,6 +269,7 @@ def test_motion_cache_matches_acquisition_and_keeps_pair(tmp_path):
     ],
 )
 def test_pet_only_rejects_anatomical_requests(tmp_path, minimal_bids, options):
+    _reset_config()
     try:
         with pytest.raises(SystemExit):
             parse_args(
@@ -299,6 +302,7 @@ def test_pet_only_rejects_anatomical_requests(tmp_path, minimal_bids, options):
 def test_pet_only_default_and_explicit_spaces(
     tmp_path, minimal_bids, spaces, expected, resolution
 ):
+    _reset_config()
     try:
         parse_args(
             [
@@ -558,6 +562,7 @@ def test_pet_only_massp20_requires_requested_template(tmp_path, monkeypatch):
     (tmp_path / f'{prefix}.tsv').write_text('index\tname\n1\tRegion\n')
     client = TemplateFlowClient(root=tmp_path, use_datalad=False, autoupdate=False)
     monkeypatch.setattr(tf, 'get', client.get)
+    monkeypatch.setattr('templateflow.conf.TF_AUTOUPDATE', False)
     with pytest.raises(
         ValueError, match=f'segmentation unavailable for space {template}, --seg MASSP20'
     ):
@@ -801,7 +806,7 @@ def test_real_ants_normalization(tmp_path):
     # Compare where both sample inside the source, without relaxing the tolerance.
     world = nb.affines.apply_affine(affine, coords.reshape(3, -1).T)
     sampled = nb.affines.apply_affine(
-        np.linalg.inv(affine), nt.manip.load(selected.inverse).map(world)
+        np.linalg.inv(affine), nt.manip.load(selected.inverse, fmt='itk').map(world)
     )
     valid = np.all((sampled >= 1) & (sampled <= np.array(data.shape) - 2), axis=1)
     valid = valid.reshape(data.shape)
