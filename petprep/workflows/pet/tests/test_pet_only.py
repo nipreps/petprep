@@ -703,21 +703,26 @@ def test_com_initialization_direction(tmp_path, monkeypatch):
     np.testing.assert_allclose(transform.map([7, 8, 9])[0], np.array([7, 8, 9]) + shift)
 
 
+@pytest.fixture
+def registration_phantom():
+    # The 8x shrink level needs enough samples for the 32-bin MI metric.
+    x, y, z = np.indices((64, 64, 64))
+    data = np.exp(-(((x - 30) / 13) ** 2 + ((y - 32) / 16) ** 2 + ((z - 28) / 18) ** 2))
+    # An off-center feature distinguishes rotations of the ellipsoid.
+    data += 0.7 * np.exp(-(((x - 38) / 7) ** 2 + ((y - 23) / 8) ** 2 + ((z - 34) / 9) ** 2))
+    return data
+
+
 @pytest.mark.skipif(shutil.which('antsRegistration') is None, reason='ANTs is required')
-def test_real_ants_normalization(tmp_path):
+def test_real_ants_normalization(tmp_path, registration_phantom):
     import nitransforms as nt
     from nipype.interfaces.ants import ApplyTransforms
     from scipy.ndimage import map_coordinates
 
     from petprep.interfaces.resampling import ResampleSeries
 
-    coords = np.indices((32, 32, 32))
-    data = np.exp(
-        -sum(
-            ((coords[d] - c) / s) ** 2
-            for d, c, s in zip(range(3), (15, 16, 14), (5, 7, 9), strict=True)
-        )
-    )
+    data = registration_phantom
+    coords = np.indices(data.shape)
     fixed = tmp_path / 'fixed.nii.gz'
     moving = tmp_path / 'moving.nii.gz'
     mask = tmp_path / 'mask.nii.gz'
@@ -825,11 +830,9 @@ def test_real_ants_normalization(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which('antsRegistration') is None, reason='ANTs is required')
-def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch):
+def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registration_phantom):
     """Execute a complete static PET-only workflow with local synthetic resources."""
-    coords = np.indices((32, 32, 32))
-    data = np.exp(-sum(((coords[d] - 15) / s) ** 2 for d, s in enumerate((5, 7, 9))))
-    data *= 2 + 0.5 * np.sin(coords[0]) + 0.4 * np.cos(coords[1] * 0.8)
+    data = registration_phantom
     pet = pet_only_config / 'sub-01/pet/sub-01_pet.nii.gz'
     nb.Nifti1Image(data.astype('float32'), np.eye(4)).to_filename(pet)
     mask = tmp_path / 'mask.nii.gz'

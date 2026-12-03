@@ -101,7 +101,12 @@ def init_pet_template_reg_wf(*, omp_nthreads=1, sloppy=False, name='pet_template
     )
     dilate_mask.inputs.radius_mm = REGISTRATION_MASK_DILATION_MM
     register = pe.MapNode(
-        Registration(num_threads=omp_nthreads, **registration_parameters(sloppy)),
+        Registration(
+            num_threads=omp_nthreads,
+            verbose=True,
+            terminal_output='allatonce',
+            **registration_parameters(sloppy),
+        ),
         iterfield=['initial_moving_transform'],
         name='register',
         n_procs=omp_nthreads,
