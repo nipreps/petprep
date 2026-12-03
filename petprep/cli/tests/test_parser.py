@@ -296,7 +296,8 @@ def test_deprecated_force_bbr_flag_is_removed_from_namespace(tmp_path, capsys):
     assert 'will be removed in a later version' in err
 
 
-def test_parse_args_skips_subjects_missing_pet_or_t1w(tmp_path):
+@pytest.mark.parametrize(('options', 'expected'), [([], ['01']), (['--pet-only'], ['01', '02'])])
+def test_parse_args_skips_subjects_missing_required_data(tmp_path, options, expected):
     bids = tmp_path / 'bids'
     out_dir = tmp_path / 'out'
     work_dir = tmp_path / 'work'
@@ -336,10 +337,11 @@ def test_parse_args_skips_subjects_missing_pet_or_t1w(tmp_path):
                 '--skip-bids-validation',
                 '-w',
                 str(work_dir),
+                *options,
             ]
         )
 
-        assert config.execution.participant_label == ['01']
+        assert config.execution.participant_label == expected
     finally:
         _reset_config()
 

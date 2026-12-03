@@ -15,7 +15,8 @@ from petprep.workflows.pet.ref_tacs import init_pet_ref_tacs_wf, resample_mask_t
 from petprep.workflows.pet.tacs import init_pet_tacs_wf
 
 
-def test_ExtractTACs(tmp_path):
+@pytest.mark.parametrize('columns', [('index', 'name'), ('SegId', 'StructName')])
+def test_ExtractTACs(tmp_path, columns):
     pet_data = np.stack(
         [
             np.ones((2, 2, 2)),
@@ -31,7 +32,9 @@ def test_ExtractTACs(tmp_path):
     nb.Nifti1Image(seg_data, np.eye(4)).to_filename(seg_file)
 
     dseg_tsv = tmp_path / 'seg.tsv'
-    pd.DataFrame({'index': [1, 2], 'name': ['A', 'B']}).to_csv(dseg_tsv, sep='\t', index=False)
+    pd.DataFrame({columns[0]: [1, 2], columns[1]: ['A', 'B']}).to_csv(
+        dseg_tsv, sep='\t', index=False
+    )
 
     meta_json = tmp_path / 'pet.json'
     meta_json.write_text(json.dumps({'FrameTimesStart': [0, 1], 'FrameDuration': [1, 1]}))
@@ -52,6 +55,40 @@ def test_ExtractTACs(tmp_path):
     assert list(out.columns) == ['frame_start', 'frame_end', 'A', 'B']
     assert np.allclose(out['A'], [1, 2])
     assert np.allclose(out['B'], [1, 2])
+
+
+@pytest.mark.parametrize(
+    ('image', 'shape', 'offset', 'error'),
+    [
+        ('support', (2, 2, 2), 0, None),
+        ('support', (2, 2, 2, 2), 0, 'PET and support'),
+        ('support', (2, 2, 2), 1, 'PET and support'),
+        ('segmentation', (2, 2, 1), 0, 'PET and segmentation'),
+        ('segmentation', (2, 2, 2), 1, 'PET and segmentation'),
+    ],
+)
+def test_tac_extraction_grid(tmp_path, image, shape, offset, error):
+    """A single static frame accepts 3D support on the same physical grid."""
+    paths = {}
+    for name in ('in_file', 'support', 'segmentation'):
+        data = np.ones(shape if name == image else (2, 2, 2), dtype='float32')
+        affine = np.eye(4)
+        if name == image:
+            affine[0, 3] = offset
+        paths[name] = str(tmp_path / f'{name}.nii.gz')
+        nb.Nifti1Image(data, affine).to_filename(paths[name])
+    labels = tmp_path / 'labels.tsv'
+    labels.write_text('name\tcolor\tindex\nbackground\tblack\t0\nregion\twhite\t1\n')
+    metadata = tmp_path / 'pet.json'
+    metadata.write_text('{"FrameTimesStart": [0], "FrameDuration": [3]}')
+    interface = ExtractTACs(**paths, dseg_tsv=str(labels), metadata=str(metadata))
+    if error:
+        with pytest.raises(ValueError, match=error):
+            interface.run(cwd=str(tmp_path))
+    else:
+        result = interface.run(cwd=str(tmp_path))
+        curves = pd.read_csv(result.outputs.out_file, sep='\t')
+        assert curves.to_dict('list') == {'frame_start': [0], 'frame_end': [3], 'region': [1.0]}
 
 
 def test_ExtractTACs_mismatched_meta(tmp_path):

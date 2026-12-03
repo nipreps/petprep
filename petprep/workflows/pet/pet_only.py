@@ -79,7 +79,8 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
     nvols, mem_gb = estimate_pet_mem_usage(pet_file)
     threads = config.nipype.omp_nthreads
     motion_reference = motion_xfm = None
-    if nvols > 1 and not config.workflow.hmc_off:
+    motion_enabled = nvols > 1 and not config.workflow.hmc_off
+    if motion_enabled:
         motion_reference, motion_xfm = select_motion_derivatives(precomputed or {}, nvols)
     elif precomputed:
         config.loggers.workflow.info(
@@ -101,7 +102,7 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
         config.loggers.workflow.info('Reusing HMC transforms: %s', motion_xfm)
         buffer.inputs.motion_reference = motion_reference
         buffer.inputs.motion_xfm = motion_xfm
-    elif nvols > 1 and not config.workflow.hmc_off:
+    elif motion_enabled:
         config.loggers.workflow.info('PET Stage 1: Adding motion correction workflow')
         if config.workflow.hmc_memory_policy == 'auto':
             policy = plan_hmc_resource_policy(
@@ -129,17 +130,23 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
             subsample_threshold=policy['subsample_threshold'],
             memory_policy=config.workflow.hmc_memory_policy,
         )
+        ds_hmc = init_ds_hmc_wf(
+            bids_root=config.execution.bids_dir, output_dir=config.execution.petprep_dir
+        )
+        ds_hmc.inputs.inputnode.source_files = [pet_file]
+        ds_ref = init_ds_petref_wf(
+            bids_root=config.execution.bids_dir,
+            output_dir=config.execution.petprep_dir,
+            desc='hmc',
+        )
+        ds_ref.inputs.inputnode.source_files = [pet_file]
         workflow.connect(
             [
                 (validate, hmc, [('out_file', 'inputnode.pet_file')]),
-                (
-                    hmc,
-                    buffer,
-                    [
-                        ('outputnode.petref', 'motion_reference'),
-                        ('outputnode.xforms', 'motion_xfm'),
-                    ],
-                ),
+                (hmc, ds_hmc, [('outputnode.xforms', 'inputnode.xforms')]),
+                (hmc, ds_ref, [('outputnode.petref', 'inputnode.petref')]),
+                (ds_hmc, buffer, [('outputnode.xforms', 'motion_xfm')]),
+                (ds_ref, buffer, [('outputnode.petref', 'motion_reference')]),
             ]
         )
     else:
@@ -167,29 +174,8 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
         )
 
     workflow.connect(validate, 'out_file', outputnode, 'pet_file')
-    if motion_xfm:
-        workflow.connect(buffer, 'motion_reference', outputnode, 'motion_reference')
-        workflow.connect(buffer, 'motion_xfm', outputnode, 'motion_xfm')
-    if not motion_xfm:
-        # Persist the SAME pair consumed by both PET-only and anatomical runs.
-        ds_hmc = init_ds_hmc_wf(
-            bids_root=config.execution.bids_dir, output_dir=config.execution.petprep_dir
-        )
-        ds_hmc.inputs.inputnode.source_files = [pet_file]
-        ds_ref = init_ds_petref_wf(
-            bids_root=config.execution.bids_dir,
-            output_dir=config.execution.petprep_dir,
-            desc='hmc',
-        )
-        ds_ref.inputs.inputnode.source_files = [pet_file]
-        workflow.connect(
-            [
-                (buffer, ds_hmc, [('motion_xfm', 'inputnode.xforms')]),
-                (buffer, ds_ref, [('motion_reference', 'inputnode.petref')]),
-                (ds_hmc, outputnode, [('outputnode.xforms', 'motion_xfm')]),
-                (ds_ref, outputnode, [('outputnode.petref', 'motion_reference')]),
-            ]
-        )
+    workflow.connect(buffer, 'motion_reference', outputnode, 'motion_reference')
+    workflow.connect(buffer, 'motion_xfm', outputnode, 'motion_xfm')
     return workflow
 
 
@@ -341,14 +327,13 @@ def init_pet_only_target_wf(
             space,
             resolution,
         )
-        artifacts = registration_cache
         registration = _cached_workflow(
             'pet_template_reg_wf',
             ['petref', 'template', 'template_mask'],
             {
-                'petref2template_xfm': artifacts['forward'],
-                'template2petref_xfm': artifacts['inverse'],
-                'warped_petref': artifacts['warped'],
+                'petref2template_xfm': registration_cache['forward'],
+                'template2petref_xfm': registration_cache['inverse'],
+                'warped_petref': registration_cache['warped'],
             },
         )
     else:
@@ -368,20 +353,19 @@ def init_pet_only_target_wf(
             space,
             resolution,
         )
-        artifacts = resampling_cache
         resample = _cached_workflow(
             'pet_volumetric_resample_wf',
             ['pet_file'],
             {
-                'pet_file': artifacts['pet'],
-                'resampling_reference': artifacts['pet'],
+                'pet_file': resampling_cache['pet'],
+                'resampling_reference': resampling_cache['pet'],
             },
         )
         support_resample = _cached_workflow(
             'support_resample_wf',
             ['pet_file'],
             {
-                'pet_file': artifacts['support'],
+                'pet_file': resampling_cache['support'],
             },
         )
     else:
@@ -410,6 +394,20 @@ def init_pet_only_target_wf(
                 (support_source, support_resample, [('out_file', 'inputnode.pet_file')]),
             ]
         )
+        for sampler in (resample, support_resample):
+            workflow.connect([
+                (inputnode, sampler, [
+                    ('petref', 'inputnode.pet_ref_file'),
+                    ('motion_xfm', 'inputnode.motion_xfm'),
+                ]),
+                (resources, sampler, [
+                    ('template', 'inputnode.target_ref_file'),
+                    ('mask', 'inputnode.target_mask'),
+                ]),
+                (registration, sampler, [
+                    ('outputnode.petref2template_xfm', 'inputnode.petref2target_xfm'),
+                ]),
+            ])  # fmt:skip
 
     # Stage 5 uses PETPrep's atlas morphometry and TAC extraction components.
     config.loggers.workflow.info(
@@ -445,27 +443,6 @@ def init_pet_only_target_wf(
             (metadata_file, tacs, [('out_file', 'inputnode.metadata')]),
         ]
     )
-    for sampler in () if resampling_cache else (resample, support_resample):
-        workflow.connect(
-            [
-                (
-                    inputnode,
-                    sampler,
-                    [('petref', 'inputnode.pet_ref_file'), ('motion_xfm', 'inputnode.motion_xfm')],
-                ),
-                (
-                    resources,
-                    sampler,
-                    [('template', 'inputnode.target_ref_file'), ('mask', 'inputnode.target_mask')],
-                ),
-                (
-                    registration,
-                    sampler,
-                    [('outputnode.petref2template_xfm', 'inputnode.petref2target_xfm')],
-                ),
-            ]
-        )
-
     entities = {'space': space, 'resolution': resolution}
     atlas_entities = {**entities, 'seg': config.workflow.seg, 'allowed_entities': ('seg',)}
     ds_pet = _sink(
@@ -711,15 +688,9 @@ def init_pet_only_subject_wf(*, subject_id, session_id=None):
         session_id=session_id,
         bids_filters=_session_bids_filters(session_id),
     )
-    runs = data['pet']
-    if not runs:
+    files = data['pet']
+    if not files:
         raise ValueError(f'No PET data found for subject {subject_id}.')
-    files = []
-    for run in runs:
-        series = [run] if isinstance(run, str) else run
-        if len(series) != 1:
-            raise ValueError('PET-only processing currently requires one image per acquisition.')
-        files.extend(series)
     ses = _stringify_sessions(session_id)
     workflow = Workflow(name=f'sub_{subject_id}' + (f'_ses_{ses}' if ses else '') + '_wf')
     workflow.__desc__ = (

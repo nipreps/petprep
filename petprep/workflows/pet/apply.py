@@ -25,15 +25,15 @@ def init_pet_volumetric_resample_wf(
 
     .. workflow::
 
-        from petprep.workflows.pet.resampling import init_pet_volumetric_resample_wf
+        from petprep.workflows.pet.apply import init_pet_volumetric_resample_wf
         wf = init_pet_volumetric_resample_wf(
             mem_gb={'resampled': 1},
         )
 
     Parameters
     ----------
-    metadata
-        BIDS metadata for PET file.
+    mem_gb
+        PET memory estimates in GB, including the resampled series.
     omp_nthreads
         Maximum number of threads an individual process may use.
     name
@@ -98,10 +98,9 @@ def init_pet_volumetric_resample_wf(
 
     gen_ref = pe.Node(GenerateSamplingReference(), name='gen_ref', mem_gb=0.3)
 
-    petref2target = pe.Node(niu.Merge(2), name='petref2target', run_without_submitting=True)
     pet2target = pe.Node(niu.Merge(2), name='pet2target', run_without_submitting=True)
     resample = pe.Node(
-        ResampleSeries(**({'mode': 'constant'} if direct else {})),
+        ResampleSeries(),
         name='resample',
         n_procs=omp_nthreads,
         mem_gb=mem_gb['resampled'],
@@ -123,21 +122,14 @@ def init_pet_volumetric_resample_wf(
     ])  # fmt:skip
 
     if direct:
+        resample.inputs.mode = 'constant'
         workflow.connect(inputnode, 'petref2target_xfm', pet2target, 'in2')
     else:
-        workflow.connect(
-            [
-                (
-                    inputnode,
-                    petref2target,
-                    [
-                        ('petref2anat_xfm', 'in1'),
-                        ('anat2std_xfm', 'in2'),
-                    ],
-                ),
-                (petref2target, pet2target, [('out', 'in2')]),
-            ]
-        )
+        petref2target = pe.Node(niu.Merge(2), name='petref2target', run_without_submitting=True)
+        workflow.connect([
+            (inputnode, petref2target, [('petref2anat_xfm', 'in1'), ('anat2std_xfm', 'in2')]),
+            (petref2target, pet2target, [('out', 'in2')]),
+        ])  # fmt:skip
 
     return workflow
 

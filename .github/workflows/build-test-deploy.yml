@@ -83,6 +83,17 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y --no-install-recommends graphviz
+      - name: Install ANTs for PET-only registration tests
+        if: matrix.python-version == '3.12' && matrix.dependencies == 'latest'
+        run: |
+          "$CONDA/bin/conda" create -y -p "$RUNNER_TEMP/ants" --override-channels -c conda-forge 'ants=2.6'
+          # Expose the two commands without changing the Python interpreter used by tox.
+          mkdir "$RUNNER_TEMP/ants-bin"
+          for cmd in antsRegistration antsApplyTransforms; do
+            "$RUNNER_TEMP/ants/bin/$cmd" --help > /dev/null
+            ln -s "$RUNNER_TEMP/ants/bin/$cmd" "$RUNNER_TEMP/ants-bin/$cmd"
+          done
+          echo "$RUNNER_TEMP/ants-bin" >> "$GITHUB_PATH"
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@v6
       - name: Set up Python ${{ matrix.python-version }}

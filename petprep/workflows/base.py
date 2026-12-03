@@ -172,11 +172,12 @@ def init_petprep_wf():
             bids_filters=bids_filters,
             derivatives=config.execution.derivatives,
             anat_only=config.workflow.anat_only,
+            pet_only=config.workflow.pet_only,
         )
         missing = [
             modality
             for modality, present in (('PET', status['pet']), ('T1w', status['t1w']))
-            if not present and not (modality == 'T1w' and config.workflow.pet_only)
+            if not present
         ]
         if missing:
             config.loggers.workflow.warning(
@@ -188,7 +189,7 @@ def init_petprep_wf():
 
     if not valid_groups:
         raise RuntimeError(
-            'No subjects with the required PET and T1w inputs remain after subject-level checks.'
+            'No subjects with the required inputs remain after subject-level checks.'
         )
 
     sessionwise = config.workflow.subject_anatomical_reference == 'sessionwise'

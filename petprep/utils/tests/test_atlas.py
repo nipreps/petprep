@@ -61,6 +61,32 @@ def test_resolve_resource_package_and_file(tmp_path):
     assert resolved_file == str(file_path)
 
 
+def test_templateflow_multiple_matches(monkeypatch, tmp_path):
+    """PET-only resources are unique, anatomical atlases retain their first match."""
+    import templateflow.api as tf
+
+    monkeypatch.chdir(tmp_path)
+    image = tmp_path / 'first.nii.gz'
+    nb.Nifti1Image(np.ones((2, 2, 2)), np.eye(4)).to_filename(image)
+    labels = tmp_path / 'first.tsv'
+    labels.write_text('index\tname\n1\tROI\n')
+    resources = atlas.templateflow_atlas_resources('MASSP20', 'MNI152NLin2009cAsym', {})
+    monkeypatch.setattr(tf, 'get', Mock(return_value=[image]))
+    assert atlas._resolve_resource('MNI152NLin2009cAsym', resources['segmentation']) == str(image)
+
+    def get(extension, **query):
+        return (
+            [labels, tmp_path / 'second.tsv']
+            if extension == '.tsv'
+            else [image, tmp_path / 'second.nii.gz']
+        )
+
+    monkeypatch.setattr(tf, 'get', get)
+    with pytest.raises(ValueError, match=r'Ambiguous atlas resource \(2 matches\)'):
+        atlas._resolve_resource('MNI152NLin2009cAsym', resources['segmentation'])
+    assert atlas.get_atlas_files('MASSP20') == (str(image), str(labels))
+
+
 def test_get_atlas_files_success(monkeypatch, tmp_path):
     seg_file = tmp_path / 'seg.nii.gz'
     labels_file = tmp_path / 'labels.tsv'
@@ -209,4 +235,16 @@ def test_pet_only_rejects_image_from_another_template(monkeypatch):
     }
     monkeypatch.setattr(atlas, 'load_atlas_config', lambda: {'Example': specification})
     with pytest.raises(ValueError, match='must use the requested output space'):
+        atlas.templateflow_atlas_resources('Example', 'MNI152NLin2009cAsym', {})
+
+
+def test_unknown_pet_only_segmentation():
+    with pytest.raises(ValueError, match='Unknown segmentation: Unpublished'):
+        atlas.templateflow_atlas_resources('Unpublished', 'MNI152NLin2009cAsym', {})
+
+
+def test_pet_only_missing_label_query(monkeypatch):
+    config = {'Example': {'segmentation': {'query': {'atlas': 'Example'}}, 'labels': {}}}
+    monkeypatch.setattr(atlas, 'load_atlas_config', lambda: config)
+    with pytest.raises(TypeError, match='missing a TemplateFlow labels query'):
         atlas.templateflow_atlas_resources('Example', 'MNI152NLin2009cAsym', {})

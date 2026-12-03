@@ -24,7 +24,7 @@ def resample_pet_to_segmentation(pet_file, segmentation_file):
 def init_pet_tacs_wf(
     *, name: str = 'pet_tacs_wf', resample_to_segmentation: bool = True
 ) -> pe.Workflow:
-    """Extract time activity curves from a segmentation."""
+    """Extract TACs from anatomical PET or from template PET already on the atlas grid."""
 
     workflow = pe.Workflow(name=name)
 
@@ -36,52 +36,10 @@ def init_pet_tacs_wf(
     )
     outputnode = pe.Node(niu.IdentityInterface(fields=['timeseries']), name='outputnode')
 
-    # Resample PET to segmentation space
-    resample_pet = pe.Node(
-        Function(
-            input_names=['pet_file', 'segmentation_file'],
-            output_names=['resampled_pet'],
-            function=resample_pet_to_segmentation,
-        ),
-        name='resample_pet',
-    )
-
-    tac = pe.Node(
-        ExtractTACs(),
-        name='tac',
-    )
-
-    if not resample_to_segmentation:
-        workflow.connect(
-            [
-                (
-                    inputnode,
-                    tac,
-                    [
-                        ('pet_file', 'in_file'),
-                        ('segmentation', 'segmentation'),
-                        ('dseg_tsv', 'dseg_tsv'),
-                        ('metadata', 'metadata'),
-                        ('support', 'support'),
-                    ],
-                ),
-                (tac, outputnode, [('out_file', 'timeseries')]),
-            ]
-        )
-        return workflow
+    tac = pe.Node(ExtractTACs(), name='tac')
 
     workflow.connect(
         [
-            (
-                inputnode,
-                resample_pet,
-                [('pet_anat', 'pet_file'), ('segmentation', 'segmentation_file')],
-            ),
-            (
-                resample_pet,
-                tac,
-                [('resampled_pet', 'in_file')],
-            ),
             (
                 inputnode,
                 tac,
@@ -94,6 +52,24 @@ def init_pet_tacs_wf(
             (tac, outputnode, [('out_file', 'timeseries')]),
         ]
     )
+
+    if resample_to_segmentation:
+        resample_pet = pe.Node(
+            Function(
+                input_names=['pet_file', 'segmentation_file'],
+                output_names=['resampled_pet'],
+                function=resample_pet_to_segmentation,
+            ),
+            name='resample_pet',
+        )
+        workflow.connect([
+            (inputnode, resample_pet, [('pet_anat', 'pet_file'),
+                                       ('segmentation', 'segmentation_file')]),
+            (resample_pet, tac, [('resampled_pet', 'in_file')]),
+        ])  # fmt:skip
+    else:
+        workflow.connect(inputnode, 'pet_file', tac, 'in_file')
+        workflow.connect(inputnode, 'support', tac, 'support')
 
     return workflow
 

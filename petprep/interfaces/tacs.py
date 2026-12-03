@@ -39,8 +39,12 @@ class ExtractTACs(SimpleInterface):
                 pet_img.get_fdata()[..., np.newaxis], pet_img.affine, pet_img.header
             )
 
-        seginfo = pd.read_csv(self.inputs.dseg_tsv, sep='\t', dtype={0: str, 1: str})
-        label_mapping = dict(zip(seginfo.iloc[:, 0], seginfo.iloc[:, 1], strict=False))
+        seginfo = pd.read_csv(self.inputs.dseg_tsv, sep='\t', dtype=str)
+        if {'index', 'name'}.issubset(seginfo.columns):
+            seginfo = seginfo[['index', 'name']]
+        # Older anatomical lookup tables identify labels by their first two columns.
+        indices = pd.to_numeric(seginfo.iloc[:, 0], errors='coerce')
+        label_mapping = dict(zip(indices, seginfo.iloc[:, 1], strict=True))
 
         with open(self.inputs.metadata) as f:
             metadata = json.load(f)
@@ -78,13 +82,12 @@ class ExtractTACs(SimpleInterface):
             ):
                 raise ValueError('PET and support must share the same grid and frame count')
             # Keep stable columns, including atlas regions absent on this output grid.
-            unique_labels = [int(label) for label in label_mapping]
+            unique_labels = label_mapping
 
         for label_num in unique_labels:
             if label_num == 0:
                 continue  # Skip background
-            label_key = str(label_num)
-            label_name = label_mapping.get(label_key, f'label_{label_num}')
+            label_name = label_mapping.get(label_num, f'label_{label_num}')
             mask = segmentation_data == label_num
             if mask.any():
                 region_timeseries = pet_data[mask, :].mean(axis=0)

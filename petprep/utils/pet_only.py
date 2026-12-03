@@ -66,7 +66,10 @@ def select_motion_derivatives(precomputed, nvols):
     image = nb.load(reference)
     if image.ndim != 3:
         raise ValueError(f'The precomputed HMC reference must be 3D: {reference}')
-    matrices = np.asarray(nt.linear.load(transforms, fmt='itk').matrix)
+    try:
+        matrices = np.asarray(nt.linear.load(transforms, fmt='itk').matrix)
+    except ValueError as exc:
+        raise ValueError(f'Invalid precomputed HMC transforms in {transforms}: {exc}') from exc
     # A single affine is (4, 4); a motion mapping is (nframes, 4, 4).
     count = 1 if matrices.ndim == 2 else matrices.shape[0]
     if count != nvols:
@@ -136,14 +139,16 @@ def resolve_resources(template, specification, segmentation):
                 f'segmentations or use label tables from outside TemplateFlow. {exc}'
             ) from exc
 
-    for name in ('template', 'mask', 'segmentation'):
-        img = nb.load(paths[name])
-        data = img.get_fdata()
+    images = {name: nb.load(paths[name]) for name in ('template', 'mask', 'segmentation')}
+    for name, img in images.items():
+        data = np.asanyarray(img.dataobj)
         if img.ndim != 3 or not np.isfinite(data).all() or not np.any(data):
             raise ValueError(f'{name} must be a finite, nonempty 3D image.')
-        if name == 'segmentation' and not np.allclose(data, np.rint(data)):
-            raise ValueError('The TemplateFlow atlas must contain discrete integer labels.')
-    fixed, mask = (nb.load(paths[key]) for key in ('template', 'mask'))
+        if name == 'segmentation':
+            atlas_indices = np.unique(data)
+            if not np.equal(atlas_indices, np.rint(atlas_indices)).all():
+                raise ValueError('The TemplateFlow atlas must contain discrete integer labels.')
+    fixed, mask = images['template'], images['mask']
     if fixed.shape != mask.shape or not np.allclose(fixed.affine, mask.affine):
         raise ValueError('The template and its brain mask must share a grid.')
     labels = pd.read_csv(paths['labels'], sep='\t')
@@ -160,9 +165,7 @@ def resolve_resources(template, specification, segmentation):
         raise ValueError('Atlas names must not conflict with TAC timing column names.')
     if labels['index'].duplicated().any() or labels['name'].duplicated().any():
         raise ValueError('Atlas label indices and names must be unique.')
-    unknown = (
-        set(np.unique(nb.load(paths['segmentation']).get_fdata())) - set(labels['index']) - {0}
-    )
+    unknown = set(atlas_indices) - set(indices) - {0}
     if unknown:
         raise ValueError(f'Atlas labels missing from its table: {sorted(unknown)}')
     provenance = {
@@ -192,18 +195,13 @@ def prepare_reference(pet_file, motion_reference, metadata, strategy):
     )
 
     if strategy == 'template':
-        result = motion_reference
-        image = nb.load(result)
-        if image.ndim == 3:
-            return result
-        # Static PET is sometimes encoded as a singleton 4D series.
-        if image.shape[3] == 1:
-            out = Path.cwd() / 'petref.nii.gz'
-            nb.Nifti1Image(image.get_fdata()[..., 0], image.affine).to_filename(out)
-            return str(out)
-        strategy = 'twa'  # HMC disabled: no within-run motion template exists.
+        shape = nb.load(motion_reference).shape
+        if len(shape) == 4 and shape[3] > 1:
+            strategy = 'twa'  # HMC disabled: no within-run motion template exists.
     kwargs = {'pet_file': pet_file, 'output_dir': Path.cwd()}
-    if strategy == 'sum':
+    if strategy == 'template':
+        result = motion_reference
+    elif strategy == 'sum':
         result = _extract_sum_image(**kwargs)
     else:
         kwargs.update(
@@ -219,7 +217,8 @@ def prepare_reference(pet_file, motion_reference, metadata, strategy):
     image = nb.load(result)
     if image.ndim == 4 and image.shape[3] == 1:
         out = Path.cwd() / 'petref.nii.gz'
-        nb.Nifti1Image(image.get_fdata()[..., 0], image.affine).to_filename(out)
+        # Static PET may have a singleton frame. Keep its spatial units and transforms.
+        nb.squeeze_image(image).to_filename(out)
         return str(out)
     return result
 
@@ -250,7 +249,8 @@ def sampling_support(pet_file):
     """Separate measured image support from PET intensity, including genuine zeros."""
     image = nb.load(pet_file)
     out = Path.cwd() / 'support.nii.gz'
-    nb.Nifti1Image(np.isfinite(image.get_fdata()).astype('uint8'), image.affine).to_filename(out)
+    support = np.isfinite(np.asanyarray(image.dataobj)).astype('uint8')
+    nb.Nifti1Image(support, image.affine).to_filename(out)
     return str(out)
 
 

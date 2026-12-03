@@ -94,7 +94,16 @@ def test_pet_only_graph(pet_only_config, nframes):
     assert any('pet_template_reg_wf.register' in node for node in nodes)
     assert any('ds_morph' in node for node in nodes)
     assert any('pet_hmc_wf' in node for node in nodes) == (nframes > 1)
+    assert any('ds_hmc_wf' in node for node in nodes) == (nframes > 1)
     workflow._create_flat_graph()
+
+
+def test_pet_only_subject_requires_matching_pet(pet_only_config):
+    from petprep.workflows.pet.pet_only import init_pet_only_subject_wf
+
+    config.execution.bids_filters = {'pet': {'run': 2}}
+    with pytest.raises(ValueError, match='No PET data found for subject 01'):
+        init_pet_only_subject_wf(subject_id='01')
 
 
 @pytest.mark.parametrize('desc', [False, True])
@@ -216,6 +225,47 @@ def test_motion_outputs_can_be_rediscovered(pet_only_config, tmp_path, monkeypat
     assert not any('pet_hmc_wf' in name for name in rerun.list_node_names())
 
 
+def test_disabled_motion_preserves_fitted_derivatives(pet_only_config, tmp_path):
+    """Identity transforms must never replace fitted motion in the derivative dataset."""
+    from petprep.utils.pet_only import collect_pet_only_derivatives
+    from petprep.workflows.pet.pet_only import init_pet_only_prepare_wf
+
+    pet = pet_only_config / 'sub-01/pet/sub-01_pet.nii.gz'
+    data = np.zeros((8, 8, 8, 3), dtype='float32')
+    data[2:6, 2:6, 2:6] = [2, 6, 10]
+    nb.Nifti1Image(data, np.eye(4)).to_filename(pet)
+    output_dir = config.execution.petprep_dir
+    cache = _write_motion_cache(output_dir / 'sub-01/pet', pet)
+    fitted = [Path(cache['hmc_petref']), Path(cache['transforms']['hmc'])]
+    original = [path.read_bytes() for path in fitted]
+    config.workflow.hmc_off = True
+    metadata = {'FrameTimesStart': [0, 10, 20], 'FrameDuration': [10, 10, 10]}
+    workflow = init_pet_only_prepare_wf(pet_file=str(pet), metadata=metadata, precomputed=cache)
+    workflow.base_dir = str(tmp_path / 'disabled-work')
+    workflow.run(plugin='Linear')
+
+    reference = next(output_dir.rglob('*desc-twa_petref.nii.gz'))
+    np.testing.assert_allclose(nb.load(reference).get_fdata(), data.mean(axis=-1), atol=1e-5)
+    assert [path.read_bytes() for path in fitted] == original
+    assert collect_pet_only_derivatives(str(pet), {'petprep': output_dir}) == cache
+
+
+def test_pet_only_hmc_manual_settings(pet_only_config):
+    """Forward the user-selected fixed frame to PETPrep's HMC estimator."""
+    from petprep.workflows.pet.pet_only import init_pet_only_hmc_wf
+
+    pet = pet_only_config / 'sub-01/pet/sub-01_pet.nii.gz'
+    nb.Nifti1Image(np.ones((8, 8, 8, 3)), np.eye(4)).to_filename(pet)
+    config.workflow.hmc_memory_policy = 'off'
+    config.workflow.hmc_fix_frame = True
+    config.workflow.hmc_init_frame = 1
+    workflow = init_pet_only_hmc_wf(pet_file=str(pet), metadata={})
+    robust = workflow.get_node('pet_hmc_wf.est_robust_hmc')
+    assert robust.inputs.fixed_timepoint
+    assert robust.inputs.no_iteration
+    assert robust.inputs.initial_timepoint == 2  # FreeSurfer counts from one.
+
+
 @pytest.mark.parametrize('missing', ['hmc_petref', 'transforms'])
 def test_incomplete_motion_cache(pet_only_config, tmp_path, missing):
     from petprep.workflows.pet.pet_only import init_pet_only_prepare_wf
@@ -261,17 +311,22 @@ def test_motion_cache_matches_acquisition_and_keeps_pair(tmp_path):
 
 
 @pytest.mark.parametrize(
-    'options',
+    ('options', 'error'),
     [
-        ['--anat-only'],
-        ['--output-spaces', 'T1w'],
-        ['--petref', 'auto'],
+        (['--anat-only'], 'cannot be combined with --anat-only'),
+        (['--output-spaces'], 'requires volumetric standard --output-spaces'),
+        (['--output-spaces', 'T1w'], 'requires volumetric standard --output-spaces'),
+        (['--petref', 'auto'], 'requires an explicit --petref strategy'),
+        (['--level', 'minimal'], 'requires --level full'),
+        (['--cifti-output'], 'does not yet support CIFTI'),
+        (['--pvc-tool', 'petpvc'], 'does not yet support CIFTI, PVC, or reference masks'),
+        (['--ref-mask-name', 'cerebellum'], 'does not yet support CIFTI, PVC, or reference masks'),
     ],
 )
-def test_pet_only_rejects_anatomical_requests(tmp_path, minimal_bids, options):
+def test_pet_only_rejects_unsupported_options(tmp_path, minimal_bids, capsys, options, error):
     _reset_config()
     try:
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as exc:
             parse_args(
                 [
                     str(minimal_bids),
@@ -283,6 +338,8 @@ def test_pet_only_rejects_anatomical_requests(tmp_path, minimal_bids, options):
                     *options,
                 ]
             )
+        assert exc.value.code == 2
+        assert error in capsys.readouterr().err
     finally:
         _reset_config()
 
@@ -578,9 +635,8 @@ def test_hocpa_uses_shared_label_table_from_templateflow(tmp_path, monkeypatch):
     def resolve(template, resource):
         assert resource['source'] == 'templateflow'
         if resource['query']['extension'] == '.tsv':
-            # Match the reported failure: 2009c has an image but no HOCPA TSV.
-            if template != 'MNI152NLin6Asym':
-                raise ValueError('No files found for atlas resource')
+            # The 2009c image uses the shared label table from the 6Asym template.
+            assert template == 'MNI152NLin6Asym'
             return str(table)
         assert template == 'MNI152NLin2009cAsym'
         return str(image)

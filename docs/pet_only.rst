@@ -94,8 +94,13 @@ fresh or cleaned working directory:
 Motion reuse requires both native ``desc-hmc_petref.nii.gz`` and
 ``from-orig_to-petref_mode-image[_desc-hmc]_xfm.txt`` for the same acquisition
 in the same derivative dataset. Historical transform filenames without
-``desc-hmc`` are supported. New PET-only runs save this pair using the existing
-PETPrep derivative writers, separately from ``desc-<petref>_petref``.
+``desc-hmc`` are supported. PET-only runs that estimate motion save this pair
+using the existing PETPrep derivative writers. Static PET and ``--hmc-off``
+runs keep their identity transforms in the work directory. The registration
+reference is written separately as ``desc-<petref>_petref``.
+Earlier experimental PET-only runs with ``--hmc-off`` could write identities
+under the HMC filenames. For those 4D runs, use derivatives from a known
+motion-corrected run or estimate motion again.
 The selected pair is checked for a 3D reference and the correct number of motion
 transforms. Incomplete or ambiguous matches raise an error rather than combining
 unrelated references and transforms. A later unrelated or incomplete derivative
@@ -292,6 +297,10 @@ measured support in a frame receives ``n/a`` for that frame; absent atlas region
 also retain their columns as ``n/a``. The support image and coverage policy are
 saved for review. Quantitative units and resolved, inherited BIDS metadata are
 retained in the output sidecars.
+
+The shared cubic PET resampler assumes finite input intensities. A NaN in an
+input frame can propagate through the spline prefilter to distant voxels and
+make TACs unavailable even in regions inside the field of view.
 
 ``morph.tsv`` reports **template-region volumes on the output grid**. These are
 not estimates of individual anatomical volume or atrophy. Its sidecar records

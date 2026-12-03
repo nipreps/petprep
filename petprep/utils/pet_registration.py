@@ -22,8 +22,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
-from pathlib import Path
-
 import nibabel as nb
 import numpy as np
 
@@ -69,7 +67,7 @@ def _moments(image, mask=None):
         weights *= mask
     indices = np.column_stack(np.nonzero(weights))
     values = weights[tuple(indices.T)]
-    if not values.size or values.sum() <= 0:
+    if not values.size:
         raise ValueError('Registration references need positive intensity support.')
     coords = nb.affines.apply_affine(image.affine, indices)
     centroid = np.average(coords, axis=0, weights=values)
@@ -93,21 +91,30 @@ def _axes(covariance):
 def registration_initializations(fixed_image, moving_image, fixed_mask):
     """Write fixed-to-moving ITK transforms; omit indeterminate principal axes."""
     from itertools import product
+    from pathlib import Path
+
+    import nibabel as nb
+    import numpy as np
 
     from petprep.utils.pet_registration import _axes, _moments
 
     fixed, moving, mask = (nb.load(path) for path in (fixed_image, moving_image, fixed_mask))
     if fixed.shape != mask.shape or not np.allclose(fixed.affine, mask.affine):
         raise ValueError('The fixed reference and brain mask must share a grid.')
-    cf, vf = _moments(fixed, mask.get_fdata() > 0)
-    cm, vm = _moments(moving)
-    candidates = [('header', np.eye(3), np.zeros(3), np.zeros(3)), ('com', np.eye(3), cm - cf, cf)]
-    af, am = _axes(vf), _axes(vm)
-    if af is not None and am is not None:
-        rotations = [(am * signs) @ af.T for signs in product((1, -1), repeat=3)]
+    fixed_center, fixed_covariance = _moments(fixed, mask.get_fdata() > 0)
+    moving_center, moving_covariance = _moments(moving)
+    shift = moving_center - fixed_center
+    candidates = [
+        ('header', np.eye(3), np.zeros(3), np.zeros(3)),
+        ('com', np.eye(3), shift, fixed_center),
+    ]
+    fixed_axes, moving_axes = _axes(fixed_covariance), _axes(moving_covariance)
+    if fixed_axes is not None and moving_axes is not None:
+        rotations = [(moving_axes * signs) @ fixed_axes.T for signs in product((1, -1), repeat=3)]
         rotation = max((r for r in rotations if np.linalg.det(r) > 0), key=np.trace)
-        candidates.append(('principalaxes', rotation, cm - cf, cf))
+        candidates.append(('principalaxes', rotation, shift, fixed_center))
 
+    # ITK stores translation and center in LPS; NIfTI world coordinates are RAS.
     flip = np.diag([-1.0, -1.0, 1.0])
     files, names = [], []
     for name, rotation, translation, center in candidates:
@@ -129,12 +136,19 @@ def registration_initializations(fixed_image, moving_image, fixed_mask):
 def select_registration(fixed_image, fixed_mask, warped_images, forward, inverse, names):
     """Compare candidates on one fixed mask; preserve scores and the selected pair."""
     import json
+    from pathlib import Path
+
+    import nibabel as nb
+    import numpy as np
 
     fixed = nb.load(fixed_image)
-    mask = nb.load(fixed_mask).get_fdata() > 0
+    mask_image = nb.load(fixed_mask)
+    if mask_image.shape != fixed.shape or not np.allclose(mask_image.affine, fixed.affine):
+        raise ValueError('The fixed reference and scoring mask must share a grid.')
+    mask = mask_image.get_fdata() > 0
     fixed_data = fixed.get_fdata()[mask]
-    if not fixed_data.size or np.ptp(fixed_data) == 0:
-        raise ValueError('The registration scoring mask must contain varying fixed intensities.')
+    if not fixed_data.size or not np.isfinite(fixed_data).all() or np.ptp(fixed_data) == 0:
+        raise ValueError('The scoring mask must contain finite, varying fixed intensities.')
     records = []
     for name, path in zip(names, warped_images, strict=True):
         image = nb.load(path)

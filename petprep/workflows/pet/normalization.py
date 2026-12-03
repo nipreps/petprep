@@ -81,13 +81,11 @@ def init_pet_template_reg_wf(*, omp_nthreads=1, sloppy=False, name='pet_template
         ),
         name='outputnode',
     )
-    imports = ['from pathlib import Path', 'import nibabel as nb', 'import numpy as np']
     initialize = pe.Node(
         niu.Function(
             function=registration_initializations,
             input_names=['fixed_image', 'moving_image', 'fixed_mask'],
             output_names=['transforms', 'names'],
-            imports=imports,
         ),
         name='initialize',
     )
@@ -124,7 +122,6 @@ def init_pet_template_reg_wf(*, omp_nthreads=1, sloppy=False, name='pet_template
                 'names',
             ],
             output_names=['forward', 'inverse', 'warped', 'report'],
-            imports=imports,
         ),
         name='select',
     )

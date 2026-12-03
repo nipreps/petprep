@@ -1029,14 +1029,11 @@ def parse_args(args=None, namespace=None):
 
     # Initialize --output-spaces if not defined
     if config.execution.output_spaces is None:
-        config.execution.output_spaces = SpatialReferences(
-            [
-                Reference(
-                    'MNI152NLin2009cAsym', {'res': 1 if config.workflow.pet_only else 'native'}
-                ),
-                *([] if config.workflow.pet_only else [Reference('T1w')]),
-            ],
-        )
+        if config.workflow.pet_only:
+            defaults = [Reference('MNI152NLin2009cAsym', {'res': 1})]
+        else:
+            defaults = [Reference('MNI152NLin2009cAsym', {'res': 'native'}), Reference('T1w')]
+        config.execution.output_spaces = SpatialReferences(defaults)
 
     atlas_config = load_atlas_config()
     if config.workflow.pet_only:
@@ -1258,11 +1255,12 @@ applied."""
             bids_filters=config.execution.bids_filters,
             derivatives=config.execution.derivatives,
             anat_only=config.workflow.anat_only,
+            pet_only=config.workflow.pet_only,
         )
         missing = [
             modality
             for modality, present in (('PET', status['pet']), ('T1w', status['t1w']))
-            if not present and not (modality == 'T1w' and config.workflow.pet_only)
+            if not present
         ]
         if missing:
             build_log.warning(
@@ -1274,8 +1272,7 @@ applied."""
     if not valid_subjects:
         parser.error(
             'None of the selected participants have the required input data after applying the '
-            'current filters. All selected subjects were skipped because they were missing PET '
-            'and/or T1w data.'
+            'current filters.'
         )
 
     config.execution.participant_label = valid_subjects

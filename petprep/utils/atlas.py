@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from copy import deepcopy
 from functools import lru_cache
 from importlib.resources import files as ir_files
 from pathlib import Path
@@ -66,8 +67,6 @@ def templateflow_atlas_resources(
     Atlas images must belong to the requested space. A label resource may name
     an explicit template that hosts the atlas's shared index/name table.
     """
-    from copy import deepcopy
-
     atlas = load_atlas_config().get(atlas_name)
     if atlas is None:
         if atlas_name in TEMPLATEFLOW_SEGMENTATIONS:
@@ -120,7 +119,7 @@ def templateflow_atlas_resources(
     return resources
 
 
-def _resolve_resource(template: str, resource: dict[str, Any]) -> str:
+def _resolve_resource(template: str, resource: dict[str, Any], *, unique: bool = True) -> str:
     """Resolve a single atlas resource to a filesystem path."""
 
     source = resource.get('source', 'templateflow')
@@ -138,13 +137,9 @@ def _resolve_resource(template: str, resource: dict[str, Any]) -> str:
         if not result:
             raise ValueError(f'No files found for atlas resource: {resource}')
         if isinstance(result, (list, tuple)):
-            if not result:
-                raise ValueError(f'No files found for atlas resource: {resource}')
-            if len(result) != 1:
+            if unique and len(result) != 1:
                 raise ValueError(f'Ambiguous atlas resource ({len(result)} matches): {resource}')
             result = result[0]
-        if not result:
-            raise ValueError(f'No files found for atlas resource: {resource}')
         return str(result)
 
     if source == 'package':
@@ -163,7 +158,7 @@ def _materialize_resource(resource_path: str) -> str:
     try:
         src_parent = src.resolve().parent
         cwd = Path.cwd().resolve()
-    except Exception:  # pragma: no cover - best-effort resolution
+    except (OSError, RuntimeError):  # pragma: no cover - best-effort resolution
         src_parent = src.parent
         cwd = Path.cwd()
 
@@ -181,7 +176,7 @@ def _materialize_resource(resource_path: str) -> str:
         try:
             if dest.resolve() == src.resolve():
                 return str(dest)
-        except Exception:  # pragma: no cover - fallback to bytes comparison
+        except (OSError, RuntimeError):  # pragma: no cover - fallback to bytes comparison
             if dest.read_bytes() == src.read_bytes():
                 return str(dest)
         dest = cwd / f'{base}_{uuid4().hex}{suffix}'
@@ -211,7 +206,8 @@ def get_atlas_files(atlas_name: str) -> tuple[str, str]:
 
     if not segmentation or not labels:
         raise ValueError(
-            f"Atlas '{atlas_name}' must define both 'segmentation' and 'labels' entries in the configuration"
+            f"Atlas '{atlas_name}' must define both 'segmentation' and 'labels' entries "
+            'in the configuration'
         )
 
     def _validate_nifti(image_path: str) -> None:
@@ -232,7 +228,8 @@ def get_atlas_files(atlas_name: str) -> tuple[str, str]:
 
     for seg_resource in segmentation_resources:
         try:
-            seg_candidate = _resolve_resource(template, seg_resource)
+            # The anatomical workflow historically selects the first TemplateFlow match.
+            seg_candidate = _resolve_resource(template, seg_resource, unique=False)
             _validate_nifti(seg_candidate)
             seg_candidate = _materialize_resource(seg_candidate)
         except ValueError as exc:
@@ -249,5 +246,5 @@ def get_atlas_files(atlas_name: str) -> tuple[str, str]:
         )
         raise ValueError(error_msg)
 
-    label_file = _materialize_resource(_resolve_resource(template, labels))
+    label_file = _materialize_resource(_resolve_resource(template, labels, unique=False))
     return seg_file, label_file
