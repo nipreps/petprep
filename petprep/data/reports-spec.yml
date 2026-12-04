@@ -72,6 +72,13 @@ sections:
     caption: Atlas regions used for time-activity curves overlaid on the anatomical and PET reference images. The legend lists each atlas region with the corresponding color.
     static: false
     subtitle: Atlas regions
+  - bids: {datatype: figures, desc: templateatlas, suffix: pet, extension: [.svg]}
+    caption: >
+      The colors show the atlas regions used to extract time–activity curves in {space}
+      (res-{resolution}). Hover to switch between the normalized PET reference and
+      the template T1w image.
+    static: false
+    subtitle: Template-space atlas alignment
   - bids: {datatype: figures, desc: ref, suffix: pet}
     caption: Reference region mask overlaid on the PET reference and anatomical.
     static: false

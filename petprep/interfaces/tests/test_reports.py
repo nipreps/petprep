@@ -195,6 +195,8 @@ def test_functional_summary_identity_registration():
 
 
 def test_atlas_rois_report(tmp_path):
+    from pathlib import Path
+
     import nibabel as nb
     import numpy as np
 
@@ -225,5 +227,64 @@ def test_atlas_rois_report(tmp_path):
         atlas_name='TestAtlas',
     )
     result = report.run(cwd=tmp_path)
-    # assert result.outputs.out_file
-    # assert Path(result.outputs.out_file).exists()
+    svg = Path(result.outputs.out_file).read_text()
+    assert '1 - RegionA' in svg
+    assert '2 - RegionB' in svg
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_template_atlas_report(tmp_path, monkeypatch, empty):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    import nibabel as nb
+    import numpy as np
+    from matplotlib.colors import to_rgba
+
+    from .. import reports
+
+    # Flipped and coarser than the template, with two sparse labels on one PET slice.
+    affine = np.diag([-2, 2, 2, 1])
+    affine[:3, 3] = [12, 0, 0]
+    labels = np.zeros((7, 7, 7), dtype='int16')
+    if not empty:
+        labels[1, 1, 3], labels[4, 4, 3] = 12, 43
+    seg_file = tmp_path / 'dseg.nii.gz'
+    nb.Nifti1Image(labels, affine).to_filename(seg_file)
+    t1 = tmp_path / 't1.nii.gz'
+    nb.Nifti1Image(np.ones((13, 13, 13)), np.eye(4)).to_filename(t1)
+    pet = tmp_path / 'pet.nii.gz'
+    nb.Nifti1Image(np.ones(labels.shape), affine).to_filename(pet)
+    table = tmp_path / 'dseg.tsv'
+    table.write_text('name\tcolor\tindex\nLeft\t#ccff00\t12\nRight\tn/a\t43\n')
+
+    plot = Mock(wraps=reports._plot_registration_with_overlays)
+    monkeypatch.setattr(reports, '_plot_registration_with_overlays', plot)
+    result = reports.AtlasROIsReport(
+        t1w_image=str(t1),
+        petref_image=str(pet),
+        segmentation=str(seg_file),
+        dseg_tsv=str(table),
+        atlas_name='TestAtlas',
+        template_space='TestSpace',
+    ).run(cwd=tmp_path)
+    svg = Path(result.outputs.out_file).read_text()
+    # NiReports draws the foreground group last, visible initially.
+    assert svg.index('on TestSpace T1w') < svg.index('on Normalized PET')
+    assert svg.count('no atlas labels on PET grid') == (2 if empty else 0)
+    assert plot.call_count == 2
+    for call in plot.call_args_list:
+        assert not call.kwargs['dismiss_affine']
+        if empty:
+            assert not call.kwargs['overlays']
+        else:
+            cuts = call.kwargs['cuts']
+            assert cuts == {'x': [4, 10], 'y': [2, 8], 'z': [6]}
+            (overlay,) = call.kwargs['overlays']
+            params = overlay['params']
+            assert params['resampling_interpolation'] == params['interpolation'] == 'nearest'
+            assert params['alpha'] == 0.45
+            assert params['cmap'].colors[1][:3] == to_rgba('#ccff00')[:3]
+            assert np.unique(overlay['image'].dataobj).tolist() == [0, 1, 2]
+    if not empty:
+        assert svg.count('12 - Left') == svg.count('43 - Right') == 1

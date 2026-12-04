@@ -78,7 +78,8 @@ The PET-only workflow logs six stages during workflow construction.
    Apply motion and template transforms to the original frames and sampling
    support in one interpolation, or reuse the normalized PET and support images.
 5. **Atlas measurements** (``template_segmentation`` and ``pet_tacs_wf``).
-   Prepare template-space labels and produce morphometry and TAC derivatives.
+   Sample the atlas on the PET output grid, measure regional volumes and TACs,
+   and show the sampled atlas in the HTML report.
 6. **Reference mask generation** (``pet_refmask_wf``). When
    ``--ref-mask-name`` is set, generate the selected mask for each requested
    target, measure its volume and extract its TAC. The log names the mask, atlas,
@@ -298,6 +299,15 @@ pass the previous derivatives. For example::
 The atlas image is sampled onto the output PET grid with nearest-neighbor
 interpolation. PETPrep's existing TAC calculation and atlas morphometry helper
 are reused. There is no subject cortical-ribbon mask in this branch.
+
+In the PET section of the participant or session HTML report, open
+**Template-space atlas alignment** to inspect the segmentation used to extract
+the regional TACs. The figure opens on the normalized PET reference. Hover to
+compare it with the TemplateFlow T1w image at the same slice locations. The
+legend lists the index and name of each region present on the PET grid and uses
+the atlas colors when its label table provides them. Each acquisition, atlas,
+output space and resolution has its own figure, including runs without a
+reference mask.
 
 TACs contain one row per frame, including the original frame start/end times.
 The implementation tracks image support separately from activity, so a true

@@ -605,7 +605,8 @@ def test_pet_only_reference_region_derivatives(
     assert queried == ([auxiliary] if auxiliary else [])
 
     out = config.execution.petprep_dir / 'sub-01' / 'ses-02' / 'pet'
-    prefix = f'sub-01_ses-02_trc-FDG_run-1_space-{template}_res-2_label-{region}'
+    target_prefix = f'sub-01_ses-02_trc-FDG_run-1_space-{template}_res-2'
+    prefix = f'{target_prefix}_label-{region}'
     mask = nb.load(out / f'{prefix}_desc-ref_seg-{segmentation}_mask.nii.gz')
     np.testing.assert_array_equal(mask.get_fdata(), expected)
     np.testing.assert_allclose(mask.affine, grid)
@@ -640,6 +641,20 @@ def test_pet_only_reference_region_derivatives(
     outline = nb.load(overlay_inputs['wm_seg'])
     np.testing.assert_array_equal(outline.get_fdata(), expected)
     np.testing.assert_allclose(outline.affine, grid)
+
+    atlas_overlay = figures / f'{target_prefix}_desc-templateatlas_seg-{segmentation}_pet.svg'
+    assert atlas_overlay.is_file()
+    atlas_inputs = next(node for node in graph if node.name == 'atlas_overlay').result.inputs
+    tac_node = next(node for node in graph if node.fullname.endswith('.pet_tacs_wf.tac'))
+    tac_inputs = tac_node.result.inputs
+    assert atlas_inputs['petref_image'] == warped_petref
+    assert atlas_inputs['t1w_image'] == fixed
+    assert atlas_inputs['dseg_tsv'] == tac_inputs['dseg_tsv'] == str(table)
+    assert atlas_inputs['segmentation'] == tac_inputs['segmentation']
+    assert atlas_inputs['atlas_name'] == segmentation
+    pet_grid_atlas = nb.load(atlas_inputs['segmentation'])
+    np.testing.assert_array_equal(pet_grid_atlas.get_fdata(), atlas_data[::2, ::2, ::2])
+    np.testing.assert_allclose(pet_grid_atlas.affine, grid)
     for spec, entities in (
         ('reports-spec.yml', {'subject': '01'}),
         ('reports-spec-pet.yml', {'subject': '01', 'session': '02'}),
@@ -655,6 +670,7 @@ def test_pet_only_reference_region_derivatives(
         )
         assert error is None
         report = (config.execution.petprep_dir / report_name).read_text()
+        assert atlas_overlay.name in report
         assert overlay.name in report
         assert normalization.name in report
         assert f'{region} reference mask' in report
@@ -1080,6 +1096,7 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
     workflow.run(plugin='Linear')
     outputs = config.execution.petprep_dir
     assert not list(outputs.rglob('*_desc-templateref_*.svg'))
+    (atlas_figure,) = outputs.rglob(f'*_desc-templateatlas_seg-{config.workflow.seg}_pet.svg')
     normalized = list(outputs.rglob('*space-*_desc-preproc_pet.nii.gz'))
     assert len(normalized) == 1
     assert 'space-MNI152NLin2009cAsym' in normalized[0].name
@@ -1123,6 +1140,7 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
         path: path.read_bytes()
         for pattern in (
             resources_file.name,
+            atlas_figure.name,
             '*desc-twa_petref.nii.gz',
             '*xfm.h5',
             '*desc-preproc_pet.nii.gz',
@@ -1140,6 +1158,7 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
     reused.config['execution']['crashdump_dir'] = str(tmp_path)
     reused.run(plugin='Linear')
     assert list(outputs.rglob('*seg-wmparc*tacs.tsv'))
+    assert list(outputs.rglob('*_desc-templateatlas_seg-wmparc_pet.svg'))
     wmparc_resources = next(outputs.rglob('*desc-resources_seg-wmparc_pet.json'))
     assert json.loads(wmparc_resources.read_text())['Atlas'] == 'wmparc'
     assert all(path.read_bytes() == data for path, data in original_files.items())

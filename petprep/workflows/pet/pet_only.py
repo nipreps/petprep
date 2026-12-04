@@ -13,7 +13,12 @@ from ... import config
 from ...data import load as load_data
 from ...interfaces.pet_only import PETOnlyDataSink
 from ...interfaces.reference_mask import ExtractRefRegion
-from ...interfaces.reports import AboutSummary, PETReferenceMaskReport, SubjectSummary
+from ...interfaces.reports import (
+    AboutSummary,
+    AtlasROIsReport,
+    PETReferenceMaskReport,
+    SubjectSummary,
+)
 from ...interfaces.resampling import ResampleSeries
 from ...utils.misc import estimate_pet_mem_usage
 from ...utils.pet_only import (
@@ -735,6 +740,15 @@ def init_pet_only_target_wf(
     overlay = pe.Node(SimpleBeforeAfterRPT(before_label='PET', after_label=space), name='overlay')
     ds_overlay = _sink(pet_file, 'ds_overlay', suffix='pet', desc='petnorm', **entities)
     ds_overlay.inputs.datatype = 'figures'
+    atlas_overlay = pe.Node(
+        AtlasROIsReport(atlas_name=config.workflow.seg, template_space=space),
+        name='atlas_overlay',
+        mem_gb=1.5,
+    )
+    ds_atlas_overlay = _sink(
+        pet_file, 'ds_atlas_overlay', suffix='pet', desc='templateatlas', **atlas_entities
+    )
+    ds_atlas_overlay.inputs.datatype = 'figures'
     workflow.connect(
         [
             (labels, ds_seg, [('segmentation', 'in_file')]),
@@ -752,6 +766,10 @@ def init_pet_only_target_wf(
             (registration, overlay, [('outputnode.warped_petref', 'before')]),
             (resources, overlay, [('template', 'after')]),
             (overlay, ds_overlay, [('out_report', 'in_file')]),
+            (registration, atlas_overlay, [('outputnode.warped_petref', 'petref_image')]),
+            (resources, atlas_overlay, [('template', 't1w_image'), ('labels', 'dseg_tsv')]),
+            (labels, atlas_overlay, [('segmentation', 'segmentation')]),
+            (atlas_overlay, ds_atlas_overlay, [('out_file', 'in_file')]),
         ]
     )
     if not registration_cache or not resampling_cache:
