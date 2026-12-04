@@ -713,6 +713,20 @@ def test_template_labels_morph_and_tacs(tmp_path, monkeypatch):
     assert curves['absent'].isna().all()
 
 
+@pytest.fixture
+def templateflow_home(tmp_path, monkeypatch):
+    """Query a local archive populated by the test under tpl-<template>/."""
+    import templateflow.api as tf
+    from templateflow import TemplateFlowClient
+
+    home = tmp_path / 'templateflow'
+    home.mkdir()
+    client = TemplateFlowClient(root=home, use_datalad=False, autoupdate=False)
+    monkeypatch.setattr(tf, 'get', client.get)
+    monkeypatch.setattr('templateflow.conf.TF_AUTOUPDATE', False)
+    return home
+
+
 @pytest.mark.parametrize(
     ('name', 'template', 'entities', 'label_resolution'),
     [
@@ -730,25 +744,26 @@ def test_template_labels_morph_and_tacs(tmp_path, monkeypatch):
     ],
 )
 def test_templateflow_segmentation_tacs_on_requested_grid(
-    tmp_path, monkeypatch, name, template, entities, label_resolution
+    tmp_path, monkeypatch, templateflow_home, name, template, entities, label_resolution
 ):
     """Resolve the image/TSV pair in the requested space and extract TACs on a 2 mm grid."""
-    import templateflow.api as tf
-    from templateflow import TemplateFlowClient
-
     monkeypatch.chdir(tmp_path)
     prefix = f'tpl-{template}'
+    template_dir = templateflow_home / prefix
+    template_dir.mkdir()
     grid = np.diag([2, 2, 2, 1])
     for suffix in ('T1w', 'desc-brain_mask'):
-        nb.Nifti1Image(np.ones((3, 3, 3)), grid).to_filename(f'{prefix}_res-02_{suffix}.nii.gz')
+        nb.Nifti1Image(np.ones((3, 3, 3)), grid).to_filename(
+            template_dir / f'{prefix}_res-02_{suffix}.nii.gz'
+        )
 
     assert name in atlas.segmentation_choices()
-    dseg = f'{prefix}_res-01_{entities}_dseg.nii.gz'
+    dseg = template_dir / f'{prefix}_res-01_{entities}_dseg.nii.gz'
     labels = np.zeros((6, 6, 6), dtype='int16')
     labels[2:4] = 173
     labels[4:] = 8103
     nb.Nifti1Image(labels, np.eye(4)).to_filename(dseg)
-    table = tmp_path / f'{prefix}_{label_resolution}{entities}_dseg.tsv'
+    table = template_dir / f'{prefix}_{label_resolution}{entities}_dseg.tsv'
     table.write_text(
         'index\tname\tcolor\n0\tUnknown\t#000000\n173\tOne\t#001122\n8103\tTwo\t#334455\n'
     )
@@ -758,14 +773,12 @@ def test_templateflow_segmentation_tacs_on_requested_grid(
         other = f'atlas-Buckner2011_seg-{other_variant}'
     else:
         other = 'seg-other'
-    shutil.copyfile(dseg, f'{prefix}_res-01_{other}_dseg.nii.gz')
-    shutil.copyfile(table, f'{prefix}_{label_resolution}{other}_dseg.tsv')
+    shutil.copyfile(dseg, template_dir / f'{prefix}_res-01_{other}_dseg.nii.gz')
+    shutil.copyfile(table, template_dir / f'{prefix}_{label_resolution}{other}_dseg.tsv')
     if name != 'MASSP20':
-        shutil.copyfile(table, f'{prefix}_res-02_{entities}_dseg.tsv')
-    client = TemplateFlowClient(root=tmp_path, use_datalad=False, autoupdate=False)
-    monkeypatch.setattr(tf, 'get', client.get)
+        shutil.copyfile(table, template_dir / f'{prefix}_res-02_{entities}_dseg.tsv')
     _, _, source, label_file, provenance = resolve_resources(template, {'res': 2}, name)
-    assert provenance['Resources']['segmentation']['Filename'] == dseg
+    assert provenance['Resources']['segmentation']['Filename'] == dseg.name
     assert provenance['Resources']['labels']['Filename'] == table.name
     assert provenance['Resources']['labels']['Query']['template'] == template
 
@@ -790,21 +803,19 @@ def test_templateflow_segmentation_tacs_on_requested_grid(
     np.testing.assert_allclose(curves.to_numpy(), [[0, 10, 6, 5], [10, 30, 12, 15]])
 
 
-def test_pet_only_massp20_requires_requested_template(tmp_path, monkeypatch):
+def test_pet_only_massp20_requires_requested_template(templateflow_home):
     """An asymmetric atlas in the cache cannot satisfy a request for a symmetric atlas."""
-    import templateflow.api as tf
-    from templateflow import TemplateFlowClient
-
     template = 'MNI152NLin2009cSym'
+    template_dir = templateflow_home / f'tpl-{template}'
+    template_dir.mkdir()
     image = nb.Nifti1Image(np.ones((3, 3, 3), dtype='uint8'), np.eye(4))
     for suffix in ('T1w', 'desc-brain_mask'):
-        image.to_filename(tmp_path / f'tpl-{template}_res-01_{suffix}.nii.gz')
+        image.to_filename(template_dir / f'tpl-{template}_res-01_{suffix}.nii.gz')
+    atlas_dir = templateflow_home / 'tpl-MNI152NLin2009cAsym'
+    atlas_dir.mkdir()
     prefix = 'tpl-MNI152NLin2009cAsym_res-01_atlas-MASSP20_dseg'
-    image.to_filename(tmp_path / f'{prefix}.nii.gz')
-    (tmp_path / f'{prefix}.tsv').write_text('index\tname\n1\tRegion\n')
-    client = TemplateFlowClient(root=tmp_path, use_datalad=False, autoupdate=False)
-    monkeypatch.setattr(tf, 'get', client.get)
-    monkeypatch.setattr('templateflow.conf.TF_AUTOUPDATE', False)
+    image.to_filename(atlas_dir / f'{prefix}.nii.gz')
+    (atlas_dir / f'{prefix}.tsv').write_text('index\tname\n1\tRegion\n')
     with pytest.raises(
         ValueError, match=f'segmentation unavailable for space {template}, --seg MASSP20'
     ):
