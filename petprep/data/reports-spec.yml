@@ -64,18 +64,34 @@ sections:
     caption: PET to anatomical visualization
     static: false
     subtitle: PET to anatomical visualization
+  - bids: {datatype: figures, desc: petnorm, suffix: pet, extension: [.svg]}
+    caption: Experimental direct PET-to-template normalization. Compare regional alignment in both images.
+    static: false
+    subtitle: PET to template normalization
   - bids: {datatype: figures, desc: atlasrois, suffix: pet}
     caption: Atlas regions used for time-activity curves overlaid on the anatomical and PET reference images. The legend lists each atlas region with the corresponding color.
     static: false
     subtitle: Atlas regions
+  - bids: {datatype: figures, desc: templateatlas, suffix: pet, extension: [.svg]}
+    caption: >
+      The colors show the atlas regions used to extract time–activity curves in {space}
+      (res-{resolution}). Hover to switch between the normalized PET reference and
+      the template T1w image.
+    static: false
+    subtitle: Template-space atlas alignment
   - bids: {datatype: figures, desc: ref, suffix: pet}
     caption: Reference region mask overlaid on the PET reference and anatomical.
     static: false
     subtitle: Reference mask check
+  - bids: {datatype: figures, desc: templateref, suffix: pet, extension: [.svg]}
+    caption: The outline shows the {label} reference mask used for TAC extraction in {space} (res-{resolution}). Hover to switch between the normalized PET reference and the template T1w image.
+    static: false
+    subtitle: Template-space reference mask
 - name: About
   nested: true
   reportlets:
   - bids: {datatype: figures, desc: about, suffix: T1w}
+  - bids: {datatype: figures, desc: about, suffix: pet}
   - custom: boilerplate
     path: '{out_dir}/logs'
     bibfile: ['petprep', 'data/boilerplate.bib']

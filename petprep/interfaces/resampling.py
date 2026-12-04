@@ -383,8 +383,10 @@ def resample_image(
         transform_list: list = transforms.transforms
         hmc = []
 
-    # Retrieve the RAS coordinates of the target space
-    coordinates = nt.base.SpatialReference.factory(target).ndcoords.astype('f4').T
+    # TransformChain.map expects one row of RAS coordinates per target voxel.
+    coordinates = nb.affines.apply_affine(
+        target.affine, np.indices(target.shape[:3], dtype='f4').reshape(3, -1).T
+    ).astype('f4')
 
     # We will operate in voxel space, so get the source affine
     vox2ras = source.affine

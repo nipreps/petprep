@@ -76,6 +76,32 @@ def test_subject_summary_handles_missing_task(tmp_path):
     assert 'Task: <none> (1 run)' in segment
 
 
+def test_pet_reference_mask_report_marks_empty_region(tmp_path):
+    from pathlib import Path
+
+    import nibabel as nb
+    import numpy as np
+
+    from ..reports import PETReferenceMaskReport
+
+    background = tmp_path / 'background.nii.gz'
+    mask = tmp_path / 'mask.nii.gz'
+    data = np.indices((9, 9, 9)).sum(axis=0).astype('float32')
+    nb.Nifti1Image(data, np.eye(4)).to_filename(background)
+    nb.Nifti1Image(np.zeros(data.shape, dtype='uint8'), np.eye(4)).to_filename(mask)
+    result = PETReferenceMaskReport(
+        before=str(background),
+        after=str(background),
+        wm_seg=str(mask),
+        before_label='PET',
+        after_label='Template',
+        compress_report=False,
+    ).run(cwd=tmp_path)
+    svg = Path(result.outputs.out_report).read_text()
+    assert 'PET (empty mask)' in svg
+    assert 'Template (empty mask)' in svg
+
+
 @pytest.mark.parametrize(
     'registration',
     ['mri_coreg', 'mri_robust_register', 'ants_registration'],
@@ -168,11 +194,37 @@ def test_functional_summary_identity_registration():
     assert 'Header-defined identity transformation (no registration optimization)' in segment
 
 
-def test_atlas_rois_report(tmp_path):
+@pytest.mark.parametrize('template_space', [None, 'TestSpace'])
+def test_atlas_rois_report(tmp_path, monkeypatch, template_space):
+    from pathlib import Path
+
     import nibabel as nb
     import numpy as np
 
-    from ..reports import AtlasROIsReport
+    from .. import reports
+
+    extract_svg = reports.extract_svg
+    rendered_panels = []
+
+    def check_layers(display, **kwargs):
+        # Inspect the artists after Nilearn has applied image and colormap opacity.
+        for cut in display.axes.values():
+            if len(cut.ax.images) < 2:
+                continue
+            overlay = cut.ax.images[-1]
+            if not np.ma.filled(overlay.get_array(), 0).any():
+                continue
+            alpha = overlay.get_alpha()
+            effective_alpha = overlay.cmap(1)[3] * (1.0 if alpha is None else alpha)
+            assert 0.45 < effective_alpha < 1.0
+            assert any(patch.get_path().vertices.size for patch in cut.ax.patches)
+            break
+        else:
+            pytest.fail('No atlas overlay on this panel')
+        rendered_panels.append(display)
+        return extract_svg(display, **kwargs)
+
+    monkeypatch.setattr(reports, 'extract_svg', check_layers)
 
     affine = np.diag([2, 2, 2, 1])
     t1_data = np.zeros((12, 12, 12), dtype=np.float32)
@@ -191,13 +243,103 @@ def test_atlas_rois_report(tmp_path):
     tsv_file = tmp_path / 'atlas.tsv'
     tsv_file.write_text('index\tname\n1\tRegionA\n2\tRegionB\n')
 
-    report = AtlasROIsReport(
+    report = reports.AtlasROIsReport(
         t1w_image=str(t1_file),
         petref_image=str(pet_file),
         segmentation=str(seg_file),
         dseg_tsv=str(tsv_file),
         atlas_name='TestAtlas',
+        **({'template_space': template_space} if template_space else {}),
     )
     result = report.run(cwd=tmp_path)
-    # assert result.outputs.out_file
-    # assert Path(result.outputs.out_file).exists()
+    svg = Path(result.outputs.out_file).read_text()
+    assert '1 - RegionA' in svg
+    assert '2 - RegionB' in svg
+    assert len(rendered_panels) == 6  # Three orientations on both background images.
+
+
+@pytest.mark.parametrize(('origin', 'outer_y', 'inside_y'), [('upper', -4, -1), ('lower', 5, 2)])
+def test_atlas_slice_boundaries(origin, outer_y, inside_y):
+    import numpy as np
+    from matplotlib.figure import Figure
+    from matplotlib.path import Path
+
+    from ..reports import _draw_atlas_boundaries
+
+    # Two touching regions, with each label occupying two rows and meeting the image edge.
+    labels = np.array([[0, 0, 0, 0], [0, 12, 43, 0], [0, 12, 43, 0]])
+    ax = Figure().subplots()
+    image = ax.imshow(np.ma.masked_equal(labels, 0), origin=origin, extent=(10, 18, -4, 5))
+    _draw_atlas_boundaries(image)
+    edges = []
+    for patch in ax.patches:
+        path = (patch.get_transform() - ax.transData).transform_path(patch.get_path())
+        edges.extend(
+            Path(curve.control_points) for curve, code in path.iter_bezier() if code == Path.LINETO
+        )
+
+    def intersects(start, end):
+        probe = Path([start, end])
+        return any(edge.intersects_path(probe, filled=False) for edge in edges)
+
+    assert intersects((13.9, 0), (14.1, 0))  # The boundary between labels 12 and 43.
+    assert intersects((11.9, 0), (12.1, 0))  # Label 12 against background.
+    assert intersects((13, outer_y - 0.1), (13, outer_y + 0.1))  # Label 12 at the image edge.
+    assert not intersects((13, inside_y - 0.1), (13, inside_y + 0.1))  # Within label 12.
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_template_atlas_report(tmp_path, monkeypatch, empty):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    import nibabel as nb
+    import numpy as np
+    from matplotlib.colors import to_rgba
+
+    from .. import reports
+
+    # Flipped and coarser than the template, with two sparse labels on one PET slice.
+    affine = np.diag([-2, 2, 2, 1])
+    affine[:3, 3] = [12, 0, 0]
+    labels = np.zeros((7, 7, 7), dtype='int16')
+    if not empty:
+        labels[1, 1, 3], labels[4, 4, 3] = 12, 43
+    seg_file = tmp_path / 'dseg.nii.gz'
+    nb.Nifti1Image(labels, affine).to_filename(seg_file)
+    t1 = tmp_path / 't1.nii.gz'
+    nb.Nifti1Image(np.ones((13, 13, 13)), np.eye(4)).to_filename(t1)
+    pet = tmp_path / 'pet.nii.gz'
+    nb.Nifti1Image(np.ones(labels.shape), affine).to_filename(pet)
+    table = tmp_path / 'dseg.tsv'
+    table.write_text('name\tcolor\tindex\nLeft\t#ccff00\t12\nRight\tn/a\t43\n')
+
+    plot = Mock(wraps=reports._plot_registration_with_overlays)
+    monkeypatch.setattr(reports, '_plot_registration_with_overlays', plot)
+    result = reports.AtlasROIsReport(
+        t1w_image=str(t1),
+        petref_image=str(pet),
+        segmentation=str(seg_file),
+        dseg_tsv=str(table),
+        atlas_name='TestAtlas',
+        template_space='TestSpace',
+    ).run(cwd=tmp_path)
+    svg = Path(result.outputs.out_file).read_text()
+    # NiReports draws the foreground group last, visible initially.
+    assert svg.index('on TestSpace T1w') < svg.index('on Normalized PET')
+    assert svg.count('no atlas labels on PET grid') == (2 if empty else 0)
+    assert plot.call_count == 2
+    for call in plot.call_args_list:
+        assert not call.kwargs['dismiss_affine']
+        if empty:
+            assert not call.kwargs['overlays']
+        else:
+            cuts = call.kwargs['cuts']
+            assert cuts == {'x': [4, 10], 'y': [2, 8], 'z': [6]}
+            (overlay,) = call.kwargs['overlays']
+            params = overlay['params']
+            assert params['resampling_interpolation'] == params['interpolation'] == 'nearest'
+            assert params['cmap'].colors[1][:3] == to_rgba('#ccff00')[:3]
+            assert np.unique(overlay['image'].dataobj).tolist() == [0, 1, 2]
+    if not empty:
+        assert svg.count('12 - Left') == svg.count('43 - Right') == 1

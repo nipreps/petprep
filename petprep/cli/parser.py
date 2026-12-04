@@ -25,7 +25,7 @@
 import sys
 
 from .. import config
-from ..utils.atlas import load_atlas_config
+from ..utils.atlas import load_atlas_config, segmentation_choices
 from ..utils.bids import get_sessions
 
 
@@ -335,6 +335,11 @@ def _build_parser(**kwargs):
 
     g_subset = parser.add_argument_group('Options for performing only a subset of the workflow')
     g_subset.add_argument('--anat-only', action='store_true', help='Run anatomical workflows only')
+    g_subset.add_argument(
+        '--pet-only',
+        action='store_true',
+        help='Experimental: normalize PET directly to --output-spaces without subject anatomy.',
+    )
     g_subset.add_argument(
         '--level',
         action='store',
@@ -693,26 +698,14 @@ https://petprep.readthedocs.io/en/{currentv.base_version if is_release else 'lat
         ),
     )
 
-    atlas_config = load_atlas_config()
-    seg_choices = [
-        'gtm',
-        'brainstem',
-        'thalamicNuclei',
-        'hippocampusAmygdala',
-        'wm',
-        'aparcaseg',
-        'raphe',
-        'limbic',
-        *sorted(atlas_config.keys()),
-    ]
-
     g_seg = parser.add_argument_group('Segmentation options')
     g_seg.add_argument(
         '--seg',
         action='store',
         default='gtm',
-        choices=seg_choices,
-        help='Segmentation method to use.',
+        choices=segmentation_choices(),
+        help='Segmentation to use. With --pet-only, fetch the atlas image and label table '
+        'from TemplateFlow; otherwise use subject-specific segmentation or the configured atlas.',
     )
 
     g_refmask = parser.add_argument_group('Options for reference mask generation')
@@ -915,6 +908,23 @@ def parse_args(args=None, namespace=None):
     config.workflow.petref_specified = _option_was_specified('--petref')
     config.workflow.pet2anat_method_specified = _option_was_specified('--pet2anat-method')
 
+    if config.workflow.pet_only:
+        if config.workflow.anat_only:
+            parser.error('--pet-only cannot be combined with --anat-only.')
+        if config.workflow.cifti_output or opts.pvc_tool:
+            parser.error('--pet-only does not yet support CIFTI or PVC.')
+        if config.workflow.level != 'full':
+            parser.error('--pet-only currently requires --level full.')
+        config.workflow.run_reconall = False
+        if not config.workflow.petref_specified:
+            config.workflow.petref = 'twa'
+        elif config.workflow.petref == 'auto':
+            parser.error('--pet-only requires an explicit --petref strategy; auto uses anatomy.')
+    elif config.workflow.seg == 'wmparc':
+        # The anatomical workflow calls FreeSurfer's wmparc segmentation "wm",
+        # including in its reference-mask configuration and derivative names.
+        config.workflow.seg = 'wm'
+
     if config.execution.session_label:
         config.execution.bids_filters = config.execution.bids_filters or {}
         config.execution.bids_filters['pet'] = {
@@ -958,10 +968,13 @@ def parse_args(args=None, namespace=None):
         parser.error('Option --ref-mask-index requires --ref-mask-name.')
 
     if opts.ref_mask_name is not None and opts.ref_mask_index is None:
+        from ..utils.reference_mask import reference_mask_segmentation_name
+
         with open(ir_files('petprep.data.reference_mask') / 'config.json') as f:
             refmask_config = load(f)
 
-        seg_refmask_config = refmask_config.get(config.workflow.seg, {})
+        preset_seg = reference_mask_segmentation_name(config.workflow.seg)
+        seg_refmask_config = refmask_config.get(preset_seg, {})
         if opts.ref_mask_name not in seg_refmask_config:
             supported_segs = sorted(
                 seg_name
@@ -985,7 +998,11 @@ def parse_args(args=None, namespace=None):
             )
 
         preset = seg_refmask_config[opts.ref_mask_name]
-        if 'cerebellar_cortex_indices' in preset and not config.workflow.run_reconall:
+        if (
+            'cerebellar_cortex_indices' in preset
+            and not config.workflow.pet_only
+            and not config.workflow.run_reconall
+        ):
             parser.error(
                 f'--ref-name {opts.ref_mask_name} requires FreeSurfer cerebellar cortex labels. '
                 'Remove --fs-no-reconall to generate or reuse a FreeSurfer reconstruction.'
@@ -1019,15 +1036,20 @@ def parse_args(args=None, namespace=None):
 
     # Initialize --output-spaces if not defined
     if config.execution.output_spaces is None:
-        config.execution.output_spaces = SpatialReferences(
-            [
-                Reference('MNI152NLin2009cAsym', {'res': 'native'}),
-                Reference('T1w'),
-            ],
-        )
+        if config.workflow.pet_only:
+            defaults = [Reference('MNI152NLin2009cAsym', {'res': 1})]
+        else:
+            defaults = [Reference('MNI152NLin2009cAsym', {'res': 'native'}), Reference('T1w')]
+        config.execution.output_spaces = SpatialReferences(defaults)
 
     atlas_config = load_atlas_config()
-    if config.workflow.seg in atlas_config:
+    if config.workflow.pet_only:
+        refs = config.execution.output_spaces.references
+        if not refs or any(not ref.standard or ref.dim != 3 for ref in refs):
+            parser.error(
+                '--pet-only requires volumetric standard --output-spaces (no T1w/surfaces).'
+            )
+    elif config.workflow.seg in atlas_config:
         atlas_spec = atlas_config[config.workflow.seg]
         atlas_reference = atlas_spec.get('reference') or {'res': 'native'}
         spaces = config.execution.output_spaces or SpatialReferences()
@@ -1135,7 +1157,7 @@ applied."""
             config.environment.exec_env,
             opts.bids_dir,
             opts.participant_label,
-            need_T1w=not config.execution.derivatives,
+            need_T1w=not (config.workflow.pet_only or config.execution.derivatives),
         )
 
     # Setup directories
@@ -1240,6 +1262,7 @@ applied."""
             bids_filters=config.execution.bids_filters,
             derivatives=config.execution.derivatives,
             anat_only=config.workflow.anat_only,
+            pet_only=config.workflow.pet_only,
         )
         missing = [
             modality
@@ -1256,8 +1279,7 @@ applied."""
     if not valid_subjects:
         parser.error(
             'None of the selected participants have the required input data after applying the '
-            'current filters. All selected subjects were skipped because they were missing PET '
-            'and/or T1w data.'
+            'current filters.'
         )
 
     config.execution.participant_label = valid_subjects

@@ -879,8 +879,9 @@ def get_subject_modality_status(
     bids_filters: dict | None = None,
     derivatives: dict | None = None,
     anat_only: bool = False,
+    pet_only: bool = False,
 ) -> dict[str, bool]:
-    """Return subject-level PET/T1w availability after applying active filters."""
+    """Check input requirements after filtering, treating optional modalities as satisfied."""
     subject_data = collect_subject_data(
         bids_dir,
         subject_id,
@@ -888,7 +889,7 @@ def get_subject_modality_status(
     )
 
     has_pet = anat_only or bool(subject_data['pet'])
-    has_t1w = bool(subject_data['t1w'])
+    has_t1w = pet_only or bool(subject_data['t1w'])
 
     if not has_t1w and derivatives:
         from smriprep.utils.bids import collect_derivatives as collect_anat_derivatives

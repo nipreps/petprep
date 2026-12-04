@@ -144,7 +144,7 @@ def init_petprep_wf():
     petprep_wf = Workflow(name=f'petprep_{ver.major}_{ver.minor}_wf')
     petprep_wf.base_dir = config.execution.work_dir
 
-    freesurfer = config.workflow.run_reconall
+    freesurfer = config.workflow.run_reconall and not config.workflow.pet_only
     if freesurfer:
         fsdir = pe.Node(
             BIDSFreeSurferDir(
@@ -172,6 +172,7 @@ def init_petprep_wf():
             bids_filters=bids_filters,
             derivatives=config.execution.derivatives,
             anat_only=config.workflow.anat_only,
+            pet_only=config.workflow.pet_only,
         )
         missing = [
             modality
@@ -188,7 +189,7 @@ def init_petprep_wf():
 
     if not valid_groups:
         raise RuntimeError(
-            'No subjects with the required PET and T1w inputs remain after subject-level checks.'
+            'No subjects with the required inputs remain after subject-level checks.'
         )
 
     sessionwise = config.workflow.subject_anatomical_reference == 'sessionwise'
@@ -250,6 +251,11 @@ def init_single_subject_wf(subject_id: str, session_id: str | list[str] | None =
         FreeSurfer's ``$SUBJECTS_DIR``.
 
     """
+    if config.workflow.pet_only:
+        from .pet.pet_only import init_pet_only_subject_wf
+
+        return init_pet_only_subject_wf(subject_id=subject_id, session_id=session_id)
+
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.bids import BIDSDataGrabber, BIDSInfo
     from niworkflows.interfaces.nilearn import NILEARN_VERSION

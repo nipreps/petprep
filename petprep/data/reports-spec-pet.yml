@@ -10,10 +10,26 @@ sections:
   - bids: {datatype: figures, desc: carpetplot, suffix: pet}
   - bids: {datatype: figures, desc: confoundcorr, suffix: pet}
   - bids: {datatype: figures, desc: coreg, suffix: pet}
+  - bids: {datatype: figures, desc: petnorm, suffix: pet, extension: [.svg]}
+    caption: Experimental direct PET-to-template normalization.
+    static: false
+    subtitle: PET to template normalization
+  - bids: {datatype: figures, desc: templateatlas, suffix: pet, extension: [.svg]}
+    caption: >
+      The colors show the atlas regions used to extract time–activity curves in {space}
+      (res-{resolution}). Hover to switch between the normalized PET reference and
+      the template T1w image.
+    static: false
+    subtitle: Template-space atlas alignment
   - bids: {datatype: figures, desc: ref, suffix: pet}
     caption: Reference region mask overlaid on the PET reference and anatomical data.
     static: false
     subtitle: Reference mask check
+  - bids: {datatype: figures, desc: templateref, suffix: pet, extension: [.svg]}
+    caption: The outline shows the {label} reference mask used for TAC extraction in {space} (res-{resolution}). Hover to switch between the normalized PET reference and the template T1w image.
+    static: false
+    subtitle: Template-space reference mask
 - name: About
   reportlets:
   - bids: {datatype: figures, desc: about, suffix: T1w}
+  - bids: {datatype: figures, desc: about, suffix: pet}

@@ -19,8 +19,8 @@ def load_transforms(xfm_paths: list[Path], inverse: list[bool]) -> nt.base.Trans
     for path, inv in zip(xfm_paths[::-1], inverse[::-1], strict=False):
         path = Path(path)
         if path.suffix == '.h5':
-            # Load as a TransformChain
-            xfm = nt.manip.load(path)
+            # ANTs writes ITK composite transforms in HDF5 containers.
+            xfm = nt.manip.load(path, fmt='itk')
         else:
             xfm = nt.linear.load(path)
         if inv:
