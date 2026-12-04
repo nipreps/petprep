@@ -124,7 +124,11 @@ class TemplateFlowResourceNotFound(ValueError):
 
 
 def _resolve_resource(
-    template: str, resource: dict[str, Any], *, unique: bool = True, refresh_if_missing: bool = True
+    template: str,
+    resource: dict[str, Any],
+    *,
+    unique: bool = True,
+    refresh_if_missing: bool = True,
 ) -> str:
     """Resolve a single atlas resource to a filesystem path."""
 
