@@ -50,6 +50,8 @@ try:
     from nireports._vendored.svgutils import transform as svgt
 except ModuleNotFoundError:  # nireports versions before vendoring svgutils
     from svgutils import transform as svgt
+from nireports.interfaces.reporting.base import SimpleBeforeAfterRPT
+from nireports.reportlets.mosaic import plot_registration
 from nireports.reportlets.utils import compose_view, cuts_from_bbox, extract_svg, robust_set_limits
 from nireports.tools.ndimage import rotate_affine, rotation2canonical
 from smriprep.interfaces.freesurfer import ReconAll
@@ -518,6 +520,43 @@ class AboutSummary(SummaryInterface):
             command=self.inputs.command,
             date=time.strftime('%Y-%m-%d %H:%M:%S %z'),
         )
+
+
+class PETReferenceMaskReport(SimpleBeforeAfterRPT):
+    """Compare normalized PET and the template on slices through the final reference mask."""
+
+    def _generate_report(self):
+        contour = nlimage.reorder_img(self.inputs.wm_seg, resample='nearest')
+        mask = np.asanyarray(contour.dataobj) > 0
+        empty = not mask.any()
+        cuts = {}
+        for axis, direction in enumerate('xyz'):
+            # Thin or disconnected masks need distinct slices that actually contain the region.
+            other_axes = tuple(i for i in range(3) if i != axis)
+            occupied = np.flatnonzero(mask.any(axis=other_axes))
+            if empty:
+                occupied = np.arange(mask.shape[axis])
+            ranks = np.linspace(0, len(occupied) - 1, min(7, len(occupied))).round().astype(int)
+            origin, spacing = contour.affine[axis, 3], contour.affine[axis, axis]
+            cuts[direction] = (origin + spacing * occupied[ranks]).tolist()
+
+        panels = []
+        for background, path, label in (
+            ('template', self.inputs.after, self.inputs.after_label),
+            ('pet', self.inputs.before, self.inputs.before_label),
+        ):
+            panels.append(
+                plot_registration(
+                    nb.load(path),
+                    background,
+                    cuts=cuts,
+                    estimate_brightness=True,
+                    label=f'{label} (empty mask)' if empty else label,
+                    contour=None if empty else contour,
+                    compress=self.inputs.compress_report,
+                )
+            )
+        compose_view(*panels, out_file=self._out_report)
 
 
 class _AtlasROIsReportInputSpec(BaseInterfaceInputSpec):

@@ -71,7 +71,7 @@ def pet_only_config(tmp_path, minimal_bids):
 
 
 @pytest.mark.parametrize('nframes', [1, 3])
-def test_pet_only_graph(pet_only_config, nframes):
+def test_pet_only_graph(pet_only_config, nframes, caplog):
     pet = pet_only_config / 'sub-01/pet/sub-01_pet.nii.gz'
     shape = (12, 12, 12) if nframes == 1 else (12, 12, 12, nframes)
     nb.Nifti1Image(np.ones(shape), np.eye(4)).to_filename(pet)
@@ -88,12 +88,17 @@ def test_pet_only_graph(pet_only_config, nframes):
     assert not config.workflow.run_reconall
     assert config.execution.participant_label == ['01']
     assert config.workflow.spaces.get_spaces() == ['MNI152NLin2009cAsym']
+    caplog.set_level('INFO', logger='nipype.workflow')
     workflow = init_petprep_wf()
     nodes = workflow.list_node_names()
     assert not any('anat_fit' in node or 'reconall' in node for node in nodes)
     assert any('pet_template_reg_wf.register' in node for node in nodes)
     assert any('ds_morph' in node for node in nodes)
     assert not any('pet_refmask_wf' in node for node in nodes)
+    assert (
+        'PET Stage 6: Reference mask generation skipped in MNI152NLin2009cAsym (res-2)'
+        in caplog.messages
+    )
     assert any('pet_hmc_wf' in node for node in nodes) == (nframes > 1)
     assert any('ds_hmc_wf' in node for node in nodes) == (nframes > 1)
     workflow._create_flat_graph()
@@ -501,11 +506,13 @@ def test_static_reference_is_3d(tmp_path, monkeypatch):
     ],
 )
 def test_pet_only_reference_region_derivatives(
-    pet_only_config, tmp_path, monkeypatch, segmentation, region, indices, auxiliary
+    pet_only_config, tmp_path, monkeypatch, caplog, segmentation, region, indices, auxiliary
 ):
     """Extract a reference on a 1 mm atlas and measure it on a reused 2 mm PET grid."""
     from niworkflows.utils.spaces import Reference
 
+    from petprep import data
+    from petprep.reports.core import run_reports
     from petprep.workflows.pet.pet_only import init_pet_only_target_wf
 
     def save(name, values, affine):
@@ -549,6 +556,7 @@ def test_pet_only_reference_region_derivatives(
     coords = np.indices(expected.shape)
     gradient = (coords[0] + 2 * coords[1] + 3 * coords[2]).astype('float32')
     fixed = save('fixed.nii.gz', gradient, grid)
+    warped_petref = save('warped_petref.nii.gz', np.flip(gradient, axis=0), grid)
     brain = save('brain.nii.gz', np.ones_like(gradient), grid)
     activity = np.stack([gradient, 2 * gradient, gradient], axis=-1)
     activity[..., 0][expected] = 0
@@ -574,17 +582,26 @@ def test_pet_only_reference_region_derivatives(
 
     monkeypatch.setattr(atlas, '_resolve_resource', resolve)
     metadata = {'FrameTimesStart': [0, 10, 40], 'FrameDuration': [10, 30, 60], 'Units': 'Bq/mL'}
+    caplog.set_level('INFO', logger='nipype.workflow')
     wf = init_pet_only_target_wf(
         pet_file=source,
         metadata=metadata,
         reference=Reference(template, {'res': 2}),
         name='test_target',
-        registration_cache={'warped': fixed, 'forward': 'forward.h5', 'inverse': 'inverse.h5'},
+        registration_cache={
+            'warped': warped_petref,
+            'forward': 'forward.h5',
+            'inverse': 'inverse.h5',
+        },
         resampling_cache={'pet': source, 'support': support_file},
+    )
+    assert (
+        f'PET Stage 6: Generating {region} reference mask from {segmentation} in {template} (res-2)'
+        in caplog.messages
     )
     wf.base_dir = str(tmp_path / 'work')
     wf.config['execution']['crashdump_dir'] = str(tmp_path)
-    wf.run(plugin='Linear')
+    graph = wf.run(plugin='Linear')
     assert queried == ([auxiliary] if auxiliary else [])
 
     out = config.execution.petprep_dir / 'sub-01' / 'ses-02' / 'pet'
@@ -612,6 +629,35 @@ def test_pet_only_reference_region_derivatives(
     else:
         assert sidecar['ReferenceMaskDefinition'] == {'refmask_indices': list(indices)}
     assert len(list(out.glob('*_tacs.tsv'))) == 2  # Regional and reference TACs coexist.
+
+    figures = config.execution.petprep_dir / 'sub-01' / 'figures'
+    overlay = figures / f'{prefix}_desc-templateref_seg-{segmentation}_pet.svg'
+    (normalization,) = figures.glob('*_desc-petnorm_pet.svg')
+    assert overlay.is_file()
+    overlay_inputs = next(node for node in graph if node.name == 'refmask_overlay').result.inputs
+    assert overlay_inputs['before'] == warped_petref
+    assert overlay_inputs['after'] == fixed
+    outline = nb.load(overlay_inputs['wm_seg'])
+    np.testing.assert_array_equal(outline.get_fdata(), expected)
+    np.testing.assert_allclose(outline.affine, grid)
+    for spec, entities in (
+        ('reports-spec.yml', {'subject': '01'}),
+        ('reports-spec-pet.yml', {'subject': '01', 'session': '02'}),
+    ):
+        report_name = f'{Path(spec).stem}.html'
+        error = run_reports(
+            config.execution.petprep_dir,
+            '01',
+            'test',
+            bootstrap_file=data.load(spec),
+            out_filename=report_name,
+            **entities,
+        )
+        assert error is None
+        report = (config.execution.petprep_dir / report_name).read_text()
+        assert overlay.name in report
+        assert normalization.name in report
+        assert f'{region} reference mask' in report
 
 
 def test_template_labels_morph_and_tacs(tmp_path, monkeypatch):
@@ -1033,6 +1079,7 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
     workflow.config['execution']['crashdump_dir'] = str(tmp_path)
     workflow.run(plugin='Linear')
     outputs = config.execution.petprep_dir
+    assert not list(outputs.rglob('*_desc-templateref_*.svg'))
     normalized = list(outputs.rglob('*space-*_desc-preproc_pet.nii.gz'))
     assert len(normalized) == 1
     assert 'space-MNI152NLin2009cAsym' in normalized[0].name

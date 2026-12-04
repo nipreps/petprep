@@ -59,7 +59,7 @@ consider this behavior when early frames define the normalization reference.
 Stages and derivative reuse
 ---------------------------
 
-The PET-only workflow separates and logs five stages:
+The PET-only workflow logs six stages during workflow construction.
 
 1. **Motion estimation or reuse** (``pet_motion_wf``). Discover precomputed
    motion derivatives through ``--derivatives``, as in the anatomical workflow.
@@ -79,6 +79,10 @@ The PET-only workflow separates and logs five stages:
    support in one interpolation, or reuse the normalized PET and support images.
 5. **Atlas measurements** (``template_segmentation`` and ``pet_tacs_wf``).
    Prepare template-space labels and produce morphometry and TAC derivatives.
+6. **Reference mask generation** (``pet_refmask_wf``). When
+   ``--ref-mask-name`` is set, generate the selected mask for each requested
+   target, measure its volume and extract its TAC. The log names the mask, atlas,
+   target space and resolution. Runs without a reference mask log this stage as skipped.
 
 Previously estimated motion from an anatomical or PET-only run, and reference,
 registration, and resampling results from a PET-only run, can be reused with a
@@ -145,6 +149,9 @@ motion and registration-reference derivatives remain reusable.
      - Processing
    * - Only ``--seg``
      - Reuse stages 2–4; resolve the new atlas and regenerate morphometry and TACs.
+   * - Only ``--ref-mask-name`` or ``--ref-mask-index``
+     - Reuse matching motion, reference, registration and resampling derivatives.
+       Generate the requested reference mask and its measurements on the PET output grid.
    * - ``--petref`` or frame timing
      - Reuse a matching labelled reference if available; otherwise build it.
        Refit registration and resample when their provenance no longer matches.
@@ -333,6 +340,12 @@ onto the PET grid with nearest-neighbor interpolation. It writes the mask,
 its volume on the PET output grid, and one
 reference TAC per acquisition and output space under ``pet/``. The reference
 TAC uses the same frame timing and sampling-support rule as the regional TACs.
+
+In the participant HTML report, open **Template-space reference mask** in the
+PET section to inspect the mask used for the TAC. Hover over the image to
+switch between the normalized PET reference and the TemplateFlow T1w image,
+with the same mask outlined on both. The report includes a figure for each
+acquisition, output space and resolution.
 
 Outputs and current scope
 -------------------------

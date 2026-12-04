@@ -26,7 +26,7 @@ class PETOnlyDataSink(DerivativesDataSink):
         '{suffix<xfm>}{extension<.txt|.h5>}',
         'sub-{subject}/{datatype<figures>}/'
         + _ACQUISITION
-        + '[_space-{space}][_cohort-{cohort}][_res-{resolution}][_desc-{desc}]_'
+        + '[_space-{space}][_cohort-{cohort}][_res-{resolution}][_label-{label}][_desc-{desc}]_'
         '{suffix<pet>}{extension<.html|.svg>}',
         *DerivativesDataSink._file_patterns,
     )

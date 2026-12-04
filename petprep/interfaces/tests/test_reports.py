@@ -76,6 +76,32 @@ def test_subject_summary_handles_missing_task(tmp_path):
     assert 'Task: <none> (1 run)' in segment
 
 
+def test_pet_reference_mask_report_marks_empty_region(tmp_path):
+    from pathlib import Path
+
+    import nibabel as nb
+    import numpy as np
+
+    from ..reports import PETReferenceMaskReport
+
+    background = tmp_path / 'background.nii.gz'
+    mask = tmp_path / 'mask.nii.gz'
+    data = np.indices((9, 9, 9)).sum(axis=0).astype('float32')
+    nb.Nifti1Image(data, np.eye(4)).to_filename(background)
+    nb.Nifti1Image(np.zeros(data.shape, dtype='uint8'), np.eye(4)).to_filename(mask)
+    result = PETReferenceMaskReport(
+        before=str(background),
+        after=str(background),
+        wm_seg=str(mask),
+        before_label='PET',
+        after_label='Template',
+        compress_report=False,
+    ).run(cwd=tmp_path)
+    svg = Path(result.outputs.out_report).read_text()
+    assert 'PET (empty mask)' in svg
+    assert 'Template (empty mask)' in svg
+
+
 @pytest.mark.parametrize(
     'registration',
     ['mri_coreg', 'mri_robust_register', 'ants_registration'],

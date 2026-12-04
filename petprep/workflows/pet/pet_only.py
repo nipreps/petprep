@@ -13,7 +13,7 @@ from ... import config
 from ...data import load as load_data
 from ...interfaces.pet_only import PETOnlyDataSink
 from ...interfaces.reference_mask import ExtractRefRegion
-from ...interfaces.reports import AboutSummary, SubjectSummary
+from ...interfaces.reports import AboutSummary, PETReferenceMaskReport, SubjectSummary
 from ...interfaces.resampling import ResampleSeries
 from ...utils.misc import estimate_pet_mem_usage
 from ...utils.pet_only import (
@@ -419,6 +419,7 @@ def init_pet_only_refmask_wf(*, pet_file, reference, metadata, name='pet_refmask
     table_entities = {**entities, 'extension': '.tsv', 'check_hdr': False}
     ds_morph = _sink(pet_file, 'ds_ref_morph', desc='ref', suffix='morph', **table_entities)
     ds_tac = _sink(pet_file, 'ds_ref_tacs', desc='preproc', suffix='tacs', **table_entities)
+    outputnode = pe.Node(niu.IdentityInterface(fields=['refmask']), name='outputnode')
     workflow.connect([
         (inputnode, extract, [('segmentation', 'seg_file')]),
         (inputnode, sidecars, [('provenance', 'provenance')]),
@@ -433,6 +434,7 @@ def init_pet_only_refmask_wf(*, pet_file, reference, metadata, name='pet_refmask
             ('metadata', 'inputnode.metadata'),
         ]),
         (sample, ds_mask, [('out_file', 'in_file')]),
+        (sample, outputnode, [('out_file', 'refmask')]),
         (morph, ds_morph, [('out_file', 'in_file')]),
         (tacs, ds_tac, [('outputnode.timeseries', 'in_file')]),
         (sidecars, ds_mask, [('mask', 'meta_dict')]),
@@ -451,7 +453,7 @@ def init_pet_only_target_wf(
     registration_cache=None,
     resampling_cache=None,
 ):
-    """Stages 3–5: normalize, resample, and extract TACs for one output space."""
+    """Stages 3–6: normalize, resample, and measure atlas and reference regions."""
     workflow = Workflow(name=name)
     template = reference.space
     spec = reference.spec
@@ -582,10 +584,34 @@ def init_pet_only_target_wf(
     metadata_file = _function(write_metadata, ['metadata'], ['out_file'], 'metadata')
     metadata_file.inputs.metadata = metadata
     tacs = init_pet_tacs_wf(resample_to_segmentation=False)
+
     if config.workflow.ref_mask_name:
+        config.loggers.workflow.info(
+            'PET Stage 6: Generating %s reference mask from %s in %s (res-%s)',
+            config.workflow.ref_mask_name,
+            config.workflow.seg,
+            space,
+            resolution,
+        )
         refmask = init_pet_only_refmask_wf(
             pet_file=pet_file, reference=reference, metadata=metadata
         )
+        refmask_overlay = pe.Node(
+            PETReferenceMaskReport(before_label='Normalized PET', after_label=f'{space} T1w'),
+            name='refmask_overlay',
+        )
+        ds_refmask_overlay = _sink(
+            pet_file,
+            'ds_refmask_overlay',
+            space=space,
+            resolution=resolution,
+            label=config.workflow.ref_mask_name,
+            seg=config.workflow.seg,
+            allowed_entities=('seg',),
+            desc='templateref',
+            suffix='pet',
+        )
+        ds_refmask_overlay.inputs.datatype = 'figures'
         workflow.connect([
             (resources, refmask, [
                 ('segmentation', 'inputnode.segmentation'), ('provenance', 'inputnode.provenance'),
@@ -593,7 +619,15 @@ def init_pet_only_target_wf(
             (resample, refmask, [('outputnode.pet_file', 'inputnode.pet_file')]),
             (support_resample, refmask, [('outputnode.pet_file', 'inputnode.support')]),
             (metadata_file, refmask, [('out_file', 'inputnode.metadata')]),
+            (registration, refmask_overlay, [('outputnode.warped_petref', 'before')]),
+            (resources, refmask_overlay, [('template', 'after')]),
+            (refmask, refmask_overlay, [('outputnode.refmask', 'wm_seg')]),
+            (refmask_overlay, ds_refmask_overlay, [('out_report', 'in_file')]),
         ])  # fmt:skip
+    else:
+        config.loggers.workflow.info(
+            'PET Stage 6: Reference mask generation skipped in %s (res-%s)', space, resolution
+        )
     workflow.connect(
         [
             (inputnode, registration, [('petref', 'inputnode.petref')]),

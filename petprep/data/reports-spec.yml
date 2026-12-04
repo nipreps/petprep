@@ -76,6 +76,10 @@ sections:
     caption: Reference region mask overlaid on the PET reference and anatomical.
     static: false
     subtitle: Reference mask check
+  - bids: {datatype: figures, desc: templateref, suffix: pet, extension: [.svg]}
+    caption: The outline shows the {label} reference mask used for TAC extraction in {space} (res-{resolution}). Hover to switch between the normalized PET reference and the template T1w image.
+    static: false
+    subtitle: Template-space reference mask
 - name: About
   nested: true
   reportlets:
