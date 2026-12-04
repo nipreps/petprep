@@ -77,6 +77,48 @@ _OPPOSITE = {
 }
 
 
+def _horizontal_label_edges(labels, x_edges, y_edges):
+    """Merge adjacent pixel faces into straight segments to keep dense atlas SVGs small."""
+    boundaries = np.diff(labels, axis=0, prepend=0, append=0) != 0
+    transitions = np.diff(boundaries.astype('int8'), axis=1, prepend=0, append=0)
+    rows, starts = np.nonzero(transitions == 1)
+    _, stops = np.nonzero(transitions == -1)
+    y = y_edges[rows]
+    start_points = np.column_stack((x_edges[starts], y))
+    end_points = np.column_stack((x_edges[stops], y))
+    return np.stack((start_points, end_points), axis=1)
+
+
+def _draw_atlas_boundaries(image):
+    """Outline label transitions at the pixel edges of the displayed atlas slice."""
+    from matplotlib import patheffects
+    from matplotlib.patches import PathPatch
+    from matplotlib.path import Path
+
+    labels = np.ma.filled(image.get_array(), 0)
+    if not labels.any():
+        return
+
+    left, right, bottom, top = image.get_extent()
+    first_y, last_y = (top, bottom) if image.origin == 'upper' else (bottom, top)
+    x_edges = np.linspace(left, right, labels.shape[1] + 1)
+    y_edges = np.linspace(first_y, last_y, labels.shape[0] + 1)
+    horizontal = _horizontal_label_edges(labels, x_edges, y_edges)
+    vertical = _horizontal_label_edges(labels.T, y_edges, x_edges)[..., ::-1]
+    edges = np.concatenate((horizontal, vertical))
+    path = Path(edges.reshape(-1, 2), np.tile([Path.MOVETO, Path.LINETO], len(edges)))
+    outline = PathPatch(
+        path,
+        transform=image.get_transform(),
+        fill=False,
+        edgecolor='white',
+        linewidth=0.4,
+        capstyle='round',
+        path_effects=[patheffects.withStroke(linewidth=0.95, foreground='#202020')],
+    )
+    image.axes.add_patch(outline)
+
+
 def _plot_registration_with_overlays(
     anat_nii,
     div_id,
@@ -145,7 +187,11 @@ def _plot_registration_with_overlays(
             display.add_contours(contour, colors='r', levels=[0.5], linewidths=0.5)
 
         for overlay_img, params in overlay_images:
+            image_counts = {view.ax: len(view.ax.images) for view in display.axes.values()}
             display.add_overlay(overlay_img, **params)
+            for ax, previous in image_counts.items():
+                if len(ax.images) > previous:
+                    _draw_atlas_boundaries(ax.images[-1])
 
         svg = extract_svg(display, compress=compress)
         display.close()
@@ -637,7 +683,7 @@ class AtlasROIsReport(SimpleInterface):
             supplied = supplied_colors.get(label)
             if isinstance(supplied, str) and is_color_like(supplied):
                 rgba = to_rgba(supplied)
-            rgba_colors.append((*rgba[:3], 1.0 if template_view else 0.7))
+            rgba_colors.append((*rgba[:3], 0.72))
             legend_handles.append(
                 Patch(
                     facecolor=rgba[:3],
@@ -670,7 +716,6 @@ class AtlasROIsReport(SimpleInterface):
             'image': overlay_img,
             'params': {
                 'cmap': cmap,
-                'alpha': 0.45 if template_view else 1.0,
                 'vmin': 0,
                 'vmax': len(rgba_colors) - 1,
                 'resampling_interpolation': 'nearest',

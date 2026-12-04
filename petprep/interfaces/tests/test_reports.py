@@ -194,13 +194,37 @@ def test_functional_summary_identity_registration():
     assert 'Header-defined identity transformation (no registration optimization)' in segment
 
 
-def test_atlas_rois_report(tmp_path):
+@pytest.mark.parametrize('template_space', [None, 'TestSpace'])
+def test_atlas_rois_report(tmp_path, monkeypatch, template_space):
     from pathlib import Path
 
     import nibabel as nb
     import numpy as np
 
-    from ..reports import AtlasROIsReport
+    from .. import reports
+
+    extract_svg = reports.extract_svg
+    rendered_panels = []
+
+    def check_layers(display, **kwargs):
+        # Inspect the artists after Nilearn has applied image and colormap opacity.
+        for cut in display.axes.values():
+            if len(cut.ax.images) < 2:
+                continue
+            overlay = cut.ax.images[-1]
+            if not np.ma.filled(overlay.get_array(), 0).any():
+                continue
+            alpha = overlay.get_alpha()
+            effective_alpha = overlay.cmap(1)[3] * (1.0 if alpha is None else alpha)
+            assert 0.45 < effective_alpha < 1.0
+            assert any(patch.get_path().vertices.size for patch in cut.ax.patches)
+            break
+        else:
+            pytest.fail('No atlas overlay on this panel')
+        rendered_panels.append(display)
+        return extract_svg(display, **kwargs)
+
+    monkeypatch.setattr(reports, 'extract_svg', check_layers)
 
     affine = np.diag([2, 2, 2, 1])
     t1_data = np.zeros((12, 12, 12), dtype=np.float32)
@@ -219,17 +243,49 @@ def test_atlas_rois_report(tmp_path):
     tsv_file = tmp_path / 'atlas.tsv'
     tsv_file.write_text('index\tname\n1\tRegionA\n2\tRegionB\n')
 
-    report = AtlasROIsReport(
+    report = reports.AtlasROIsReport(
         t1w_image=str(t1_file),
         petref_image=str(pet_file),
         segmentation=str(seg_file),
         dseg_tsv=str(tsv_file),
         atlas_name='TestAtlas',
+        **({'template_space': template_space} if template_space else {}),
     )
     result = report.run(cwd=tmp_path)
     svg = Path(result.outputs.out_file).read_text()
     assert '1 - RegionA' in svg
     assert '2 - RegionB' in svg
+    assert len(rendered_panels) == 6  # Three orientations on both background images.
+
+
+@pytest.mark.parametrize(('origin', 'outer_y', 'inside_y'), [('upper', -4, -1), ('lower', 5, 2)])
+def test_atlas_slice_boundaries(origin, outer_y, inside_y):
+    import numpy as np
+    from matplotlib.figure import Figure
+    from matplotlib.path import Path
+
+    from ..reports import _draw_atlas_boundaries
+
+    # Two touching regions, with each label occupying two rows and meeting the image edge.
+    labels = np.array([[0, 0, 0, 0], [0, 12, 43, 0], [0, 12, 43, 0]])
+    ax = Figure().subplots()
+    image = ax.imshow(np.ma.masked_equal(labels, 0), origin=origin, extent=(10, 18, -4, 5))
+    _draw_atlas_boundaries(image)
+    edges = []
+    for patch in ax.patches:
+        path = (patch.get_transform() - ax.transData).transform_path(patch.get_path())
+        edges.extend(
+            Path(curve.control_points) for curve, code in path.iter_bezier() if code == Path.LINETO
+        )
+
+    def intersects(start, end):
+        probe = Path([start, end])
+        return any(edge.intersects_path(probe, filled=False) for edge in edges)
+
+    assert intersects((13.9, 0), (14.1, 0))  # The boundary between labels 12 and 43.
+    assert intersects((11.9, 0), (12.1, 0))  # Label 12 against background.
+    assert intersects((13, outer_y - 0.1), (13, outer_y + 0.1))  # Label 12 at the image edge.
+    assert not intersects((13, inside_y - 0.1), (13, inside_y + 0.1))  # Within label 12.
 
 
 @pytest.mark.parametrize('empty', [False, True])
@@ -283,7 +339,6 @@ def test_template_atlas_report(tmp_path, monkeypatch, empty):
             (overlay,) = call.kwargs['overlays']
             params = overlay['params']
             assert params['resampling_interpolation'] == params['interpolation'] == 'nearest'
-            assert params['alpha'] == 0.45
             assert params['cmap'].colors[1][:3] == to_rgba('#ccff00')[:3]
             assert np.unique(overlay['image'].dataobj).tolist() == [0, 1, 2]
     if not empty:
