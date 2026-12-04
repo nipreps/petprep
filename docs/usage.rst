@@ -472,14 +472,15 @@ Where ``<N>`` is one of ``100``, ``200``, ``300``, ``400``, ``500``, ``600``,
 
 ``Buckner20117Networks`` and ``Buckner201117Networks`` select the 7-network
 and 17-network cerebellar parcellations. ``Diedrichsen2009`` selects the
-cerebellar lobules and deep nuclei. For these atlases, use
-``--output-spaces MNI152NLin6Asym:res-1`` with ``--pet-only``.
+cerebellar lobules and deep nuclei. Their published space is
+``MNI152NLin6Asym:res-1``. PET-only processing can also transform the
+Diedrichsen atlas into the default ``MNI152NLin2009cAsym`` space.
 
 ``MASSP20`` selects the subcortical atlas in ``MNI152NLin2009cAsym``.
 In the anatomical workflow, selecting
 an atlas with ``--seg`` automatically adds its template to ``--output-spaces``
-and warps the atlas image into anatomical space. PET-only processing instead
-fetches the atlas image in each requested output space. For more information
+and warps the atlas image into anatomical space. PET-only processing measures
+each atlas in the requested PET output space. For more information
 about these atlases, see their respective publications:
 ``Buckner20117Networks`` and ``Buckner201117Networks`` : the Buckner 2011
 cerebellar parcellations with **7 or 17 networks**, respectively. Both are
@@ -611,7 +612,8 @@ The following presets supply their own label indices.
 
 - ``cerebellum``: Cerebellar gray matter (requires the ``--seg gtm`` option).
 - ``inferiorcerebellum`` selects inferior cerebellar gray matter and requires
-  ``--seg Diedrichsen2009`` and FreeSurfer reconstruction.
+  ``--seg Diedrichsen2009``. The anatomical workflow uses a FreeSurfer
+  reconstruction. The PET-only workflow uses template cerebellar cortex labels.
 - ``semiovale``: White matter in the centrum semiovale (requires the ``--seg wm`` option).
 - ``neocortex``: Neocortical gray matter (requires the ``--seg gtm`` option).
 - ``thalamus``: Thalamic gray matter (requires the ``--seg gtm`` option).
@@ -632,7 +634,11 @@ cortex (labels 8 and 47) where the inferior mask has the greater smoothed value.
 This follows the anatomical reference region described by
 `Baker et al. (2017) <https://doi.org/10.1016/j.dib.2017.10.024>`_.
 
-When a reference mask is created, *PETPrep* also generates a TSV table
+With ``--pet-only``, PETPrep applies the reference-region recipe in template
+space and saves the mask, volume and reference TAC in the ``pet/`` directory.
+See :doc:`pet_only` for a complete example.
+
+For a participant anatomical reference mask, *PETPrep* also generates a TSV table
 ``label-<name>_desc-ref_morph.tsv`` saved under the ``anat/`` derivatives folder. This
 table mirrors the segmentation morph tables and contains three columns:
 ``index``, ``name`` and ``volume-mm3``.

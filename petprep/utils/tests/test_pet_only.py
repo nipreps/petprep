@@ -1,6 +1,7 @@
 """Validate the resources and images used by the PET-only workflow."""
 
 from hashlib import sha256
+from shutil import which
 
 import nibabel as nb
 import nitransforms as nt
@@ -160,3 +161,98 @@ def test_resource_metadata_roundtrip(template_files, tmp_path, monkeypatch):
     labels = provenance['Resources']['labels']
     assert labels['Filename'] == template_files['labels'].name
     assert labels['SHA256'] == sha256(template_files['labels'].read_bytes()).hexdigest()
+
+
+@pytest.mark.skipif(not which('antsApplyTransforms'), reason='ANTs is required')
+@pytest.mark.parametrize('target', ['MNI152NLin2009cAsym', 'MNI152NLin6Asym'])
+def test_cerebellar_template_transfer(tmp_path, monkeypatch, target):
+    """Diedrichsen and aparc+aseg are published in opposite MNI spaces."""
+    import h5py
+    import templateflow.api as tf
+
+    monkeypatch.chdir(tmp_path)
+    atlas_space = 'MNI152NLin6Asym'
+    cortex_space = 'MNI152NLin2009cAsym'
+    other_space = atlas_space if target == cortex_space else cortex_space
+    source = tmp_path / 'labels.nii.gz'
+    reference = tmp_path / 'template.nii.gz'
+    table = tmp_path / 'labels.tsv'
+    dseg = np.zeros((7, 5, 4), dtype='int16')
+    dseg[1:3] = 8
+    nb.Nifti1Image(dseg, np.eye(4)).to_filename(source)
+    nb.Nifti1Image(np.ones_like(dseg), np.eye(4)).to_filename(reference)
+    table.write_text('index\tname\n8\tregion\n')
+    warp = tmp_path / f'tpl-{target}_from-{other_space}_mode-image_xfm.h5'
+    with h5py.File(warp, 'w') as h5:
+        group = h5.create_group('TransformGroup/0')
+        group.create_dataset(
+            'TransformType', data=[b'AffineTransform_double_3_3'], dtype=h5py.string_dtype('ascii')
+        )
+        group['TransformFixedParameters'] = np.zeros(3)
+        group['TransformParameters'] = np.r_[np.eye(3).ravel(), [1.6, 0.0, 0.0]]
+
+    def get(template, suffix, extension, **query):
+        if suffix == 'xfm':
+            assert (template, query['from'], query['mode'], extension) == (
+                target,
+                other_space,
+                'image',
+                '.h5',
+            )
+            return warp
+        if suffix in ('T1w', 'mask'):
+            assert template == target
+            return reference
+        if extension == '.tsv':
+            assert template == atlas_space
+            return table
+        native_space = atlas_space if query.get('atlas') == 'Diedrichsen2009' else cortex_space
+        return source if template == native_space else []
+
+    monkeypatch.setattr(tf, 'get', get)
+    _, _, atlas, _, record = pet_only.resolve_resources(target, {'res': 1}, 'Diedrichsen2009')
+    cortex, auxiliary = pet_only.prepare_refmask_resource(target, {}, 'aparcaseg', atlas)
+    records = record['Resources']
+    assert records['segmentation']['Query']['template'] == atlas_space
+    assert records['labels']['Query']['template'] == atlas_space
+    assert auxiliary['Query']['template'] == cortex_space
+    if target == cortex_space:
+        warped, native = atlas, cortex
+        assert records['segmentation_transform']['SHA256'] == sha256(warp.read_bytes()).hexdigest()
+        assert 'Transform' not in auxiliary
+    else:
+        warped, native = cortex, atlas
+        assert 'segmentation_transform' not in records
+        assert auxiliary['Transform']['SHA256'] == sha256(warp.read_bytes()).hexdigest()
+    expected = np.zeros_like(dseg)
+    expected[3:5] = 8  # Nearest neighbour and the physical direction of the ITK mapping.
+    np.testing.assert_array_equal(nb.load(warped).get_fdata(), expected)
+    np.testing.assert_array_equal(nb.load(native).get_fdata(), dseg)
+
+
+def test_align_gm_probabilities_on_atlas_grid(tmp_path, monkeypatch):
+    import templateflow.api as tf
+
+    monkeypatch.chdir(tmp_path)
+    gm = tmp_path / 'gm.nii.gz'
+    reference = tmp_path / 'atlas.nii.gz'
+    data = np.zeros((3, 3, 3), dtype='uint8')
+    data[1:] = 1
+    nb.Nifti1Image(data, np.eye(4)).to_filename(gm)
+    shifted = np.eye(4)
+    shifted[0, 3] = 0.5
+    nb.Nifti1Image(data, shifted).to_filename(reference)
+
+    def get(template, **query):
+        assert template == 'Test' and query['label'] == 'GM'
+        assert query['suffix'] == 'probseg' and query['cohort'] == '2'
+        return gm
+
+    monkeypatch.setattr(tf, 'get', get)
+    aligned, info = pet_only.prepare_refmask_resource(
+        'Test', {'cohort': '2'}, 'gm_probseg', str(reference)
+    )
+    result = nb.load(aligned)
+    np.testing.assert_allclose(result.get_fdata()[:, 1, 1], [0.5, 1, 0])
+    np.testing.assert_allclose(result.affine, shifted)
+    assert info['Interpolation'] == 'Linear'

@@ -911,8 +911,8 @@ def parse_args(args=None, namespace=None):
     if config.workflow.pet_only:
         if config.workflow.anat_only:
             parser.error('--pet-only cannot be combined with --anat-only.')
-        if config.workflow.cifti_output or opts.pvc_tool or opts.ref_mask_name:
-            parser.error('--pet-only does not yet support CIFTI, PVC, or reference masks.')
+        if config.workflow.cifti_output or opts.pvc_tool:
+            parser.error('--pet-only does not yet support CIFTI or PVC.')
         if config.workflow.level != 'full':
             parser.error('--pet-only currently requires --level full.')
         config.workflow.run_reconall = False
@@ -968,10 +968,13 @@ def parse_args(args=None, namespace=None):
         parser.error('Option --ref-mask-index requires --ref-mask-name.')
 
     if opts.ref_mask_name is not None and opts.ref_mask_index is None:
+        from ..utils.reference_mask import reference_mask_segmentation_name
+
         with open(ir_files('petprep.data.reference_mask') / 'config.json') as f:
             refmask_config = load(f)
 
-        seg_refmask_config = refmask_config.get(config.workflow.seg, {})
+        preset_seg = reference_mask_segmentation_name(config.workflow.seg)
+        seg_refmask_config = refmask_config.get(preset_seg, {})
         if opts.ref_mask_name not in seg_refmask_config:
             supported_segs = sorted(
                 seg_name
@@ -995,7 +998,11 @@ def parse_args(args=None, namespace=None):
             )
 
         preset = seg_refmask_config[opts.ref_mask_name]
-        if 'cerebellar_cortex_indices' in preset and not config.workflow.run_reconall:
+        if (
+            'cerebellar_cortex_indices' in preset
+            and not config.workflow.pet_only
+            and not config.workflow.run_reconall
+        ):
             parser.error(
                 f'--ref-name {opts.ref_mask_name} requires FreeSurfer cerebellar cortex labels. '
                 'Remove --fs-no-reconall to generate or reuse a FreeSurfer reconstruction.'

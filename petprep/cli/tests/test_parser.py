@@ -971,8 +971,9 @@ def test_reference_mask_options(tmp_path, minimal_bids, monkeypatch, capsys):
     assert config.workflow.ref_mask_name == 'semiovale'
     _reset_config()
 
-    parse_args(args=base_args + ['--pet-only', '--seg', 'wmparc'])
+    parse_args(args=base_args + ['--pet-only', '--seg', 'wmparc', '--ref-mask-name', 'semiovale'])
     assert config.workflow.seg == 'wmparc'
+    assert config.workflow.ref_mask_name == 'semiovale'
     _reset_config()
 
     parse_args(args=base_args + ['--seg', 'aparcaseg', '--ref-mask-name', 'cc'])
@@ -1015,6 +1016,12 @@ def test_inferior_cerebellum_reference_name(tmp_path, minimal_bids, monkeypatch,
 
         parse_args(args=atlas_args)
         assert config.workflow.ref_mask_index is None
+
+        _reset_config()
+        parse_args(args=[*atlas_args, '--pet-only'])
+        assert config.workflow.ref_mask_name == 'inferiorcerebellum'
+        assert not config.workflow.run_reconall
+        assert config.execution.output_spaces.get_spaces() == ['MNI152NLin2009cAsym']
     finally:
         _reset_config()
 

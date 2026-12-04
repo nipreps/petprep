@@ -252,9 +252,11 @@ name does not imply that its resources have already been published for every
 template.
 
 Existing configured atlases retain their TemplateFlow atlas/description
-selectors. The atlas image must be in the requested output space; PETPrep does
-not substitute an image from another template or add that template to the output
-list. An explicit resource-level ``template`` in the atlas configuration can
+selectors. PETPrep uses an atlas image in the requested output space. For
+``Diedrichsen2009`` in ``MNI152NLin2009cAsym``, it can also map the published
+``MNI152NLin6Asym`` atlas into the requested space using the TemplateFlow
+inter-template transform and nearest-neighbor interpolation.
+An explicit resource-level ``template`` in the atlas configuration can
 identify a shared **label table**, since an index/name table has no spatial grid.
 For HOCPA, the image comes from the requested template and the shared table is
 ``tpl-MNI152NLin6Asym_atlas-HOCPA_dseg.tsv`` in TemplateFlow. This handles the
@@ -307,6 +309,31 @@ not estimates of individual anatomical volume or atrophy. Its sidecar records
 ``SubjectSpecific: false`` and the measurement space. Voxel-grid differences,
 including ``res-native``, can change these discretized atlas volumes.
 
+Reference regions
+-----------------
+
+Use the same ``--ref-mask-name`` presets or custom ``--ref-mask-index`` values as
+in the :ref:`anatomical workflow <cli_refmask>`. PET-only masks describe template
+anatomy. For example, to extract an inferior cerebellar reference TAC in the
+default 1 mm ``MNI152NLin2009cAsym`` space::
+
+    petprep /data /out participant --pet-only --petref twa \
+        --seg Diedrichsen2009 --ref-mask-name inferiorcerebellum
+
+PETPrep uses the Diedrichsen inferior and superior labels and the existing
+8 mm smoothing rule. It restricts the result to cerebellar cortex labels
+8 and 47 in TemplateFlow's ``seg-aparcaseg_dseg``. When the target is
+``MNI152NLin6Asym``, the corresponding TemplateFlow transform can map the
+cortex labels into that space. For GTM presets with a gray-matter threshold,
+such as ``cerebellum`` or ``thalamus``, PETPrep fetches the template's
+``label-GM_probseg``. Custom label lists use the selected segmentation directly.
+
+PETPrep applies the preset on the atlas grid, then samples the binary mask
+onto the PET grid with nearest-neighbor interpolation. It writes the mask,
+its volume on the PET output grid, and one
+reference TAC per acquisition and output space under ``pet/``. The reference
+TAC uses the same frame timing and sampling-support rule as the regional TACs.
+
 Outputs and current scope
 -------------------------
 
@@ -327,7 +354,7 @@ registration reference and per-frame HMC transforms are also retained.
 
 Kinetic modeling itself remains a downstream step. This branch currently
 requires full processing and volumetric standard output spaces. Individual
-surfaces/CIFTI, PVC, reference-mask options, and reuse of precomputed anatomical
+surfaces/CIFTI, PVC, and reuse of precomputed anatomical
 derivatives are outside this draft. The existing anatomical workflow remains
 the default when ``--pet-only`` is absent.
 

@@ -93,6 +93,7 @@ def test_pet_only_graph(pet_only_config, nframes):
     assert not any('anat_fit' in node or 'reconall' in node for node in nodes)
     assert any('pet_template_reg_wf.register' in node for node in nodes)
     assert any('ds_morph' in node for node in nodes)
+    assert not any('pet_refmask_wf' in node for node in nodes)
     assert any('pet_hmc_wf' in node for node in nodes) == (nframes > 1)
     assert any('ds_hmc_wf' in node for node in nodes) == (nframes > 1)
     workflow._create_flat_graph()
@@ -319,8 +320,7 @@ def test_motion_cache_matches_acquisition_and_keeps_pair(tmp_path):
         (['--petref', 'auto'], 'requires an explicit --petref strategy'),
         (['--level', 'minimal'], 'requires --level full'),
         (['--cifti-output'], 'does not yet support CIFTI'),
-        (['--pvc-tool', 'petpvc'], 'does not yet support CIFTI, PVC, or reference masks'),
-        (['--ref-mask-name', 'cerebellum'], 'does not yet support CIFTI, PVC, or reference masks'),
+        (['--pvc-tool', 'petpvc'], 'does not yet support CIFTI or PVC'),
     ],
 )
 def test_pet_only_rejects_unsupported_options(tmp_path, minimal_bids, capsys, options, error):
@@ -489,6 +489,129 @@ def test_static_reference_is_3d(tmp_path, monkeypatch):
     nb.Nifti1Image(np.ones((5, 5, 5, 1)), np.eye(4)).to_filename(path)
     reference = prepare_reference(str(path), str(path), {}, 'twa')
     assert nb.load(reference).shape == (5, 5, 5)
+
+
+@pytest.mark.parametrize(
+    ('segmentation', 'region', 'indices', 'auxiliary'),
+    [
+        ('gtm', 'cerebellum', None, 'gm_probseg'),
+        ('Diedrichsen2009', 'inferiorcerebellum', None, 'aparcaseg'),
+        ('Diedrichsen2009', 'inferiorcerebellum', (6, 7), None),
+        ('Schaefer2018100Parcels7Networks', 'custom', (6, 7), None),
+    ],
+)
+def test_pet_only_reference_region_derivatives(
+    pet_only_config, tmp_path, monkeypatch, segmentation, region, indices, auxiliary
+):
+    """Extract a reference on a 1 mm atlas and measure it on a reused 2 mm PET grid."""
+    from niworkflows.utils.spaces import Reference
+
+    from petprep.workflows.pet.pet_only import init_pet_only_target_wf
+
+    def save(name, values, affine):
+        path = tmp_path / name
+        nb.Nifti1Image(values, affine).to_filename(path)
+        return str(path)
+
+    template = 'MNI152NLin2009cAsym'
+    config.workflow.seg = segmentation
+    config.workflow.ref_mask_name = region
+    config.workflow.ref_mask_index = indices
+    atlas_data = np.zeros((21, 21, 21), dtype=np.int16)
+    aux_data = np.zeros_like(atlas_data)
+    expected = np.zeros_like(atlas_data, dtype=bool)
+    if auxiliary == 'gm_probseg':
+        atlas_data[3:16, 3:16, 3:16] = 8
+        aux_data[:] = 1
+        aux_data[8:11] = 0
+        # Erode once on the 1 mm grid, then exclude voxels below the GM threshold.
+        expected[4:15, 4:15, 4:15] = True
+        expected[8:11] = False
+    elif auxiliary == 'aparcaseg':
+        atlas_data[4, 10, 10] = 6  # inferior seed
+        atlas_data[12, 10, 10] = 7  # superior seed
+        aux_data[4, 10, 10] = 7  # cerebellar white matter
+        aux_data[4, 12, 10] = 8  # left cortex, nearer the inferior seed
+        aux_data[6, 10, 10] = 47  # right cortex, nearer the inferior seed
+        aux_data[8, 10, 10] = 8  # equal support from both seeds
+        aux_data[10, 10, 10] = 47  # nearer the superior seed
+        expected[4, 12, 10] = expected[6, 10, 10] = True
+    else:
+        atlas_data[4, 10, 10], atlas_data[6, 10, 10], atlas_data[8, 10, 10] = 6, 7, 8
+        expected = np.isin(atlas_data, indices)
+    atlas_file = save('atlas.nii.gz', atlas_data, np.eye(4))
+    aux_file = save('aux.nii.gz', aux_data, np.eye(4))
+    table = tmp_path / 'labels.tsv'
+    table.write_text('index\tname\n6\tSix\n7\tSeven\n8\tEight\n')
+
+    expected = expected[::2, ::2, ::2]
+    grid = np.diag([2.0, 2.0, 2.0, 1.0])
+    coords = np.indices(expected.shape)
+    gradient = (coords[0] + 2 * coords[1] + 3 * coords[2]).astype('float32')
+    fixed = save('fixed.nii.gz', gradient, grid)
+    brain = save('brain.nii.gz', np.ones_like(gradient), grid)
+    activity = np.stack([gradient, 2 * gradient, gradient], axis=-1)
+    activity[..., 0][expected] = 0
+    source = save('sub-01_ses-02_trc-FDG_run-1_pet.nii.gz', activity, grid)
+    support = np.ones_like(activity)
+    support[(*np.argwhere(expected)[0], 2)] = 0
+    support_file = save('support.nii.gz', support, grid)
+    queried = []
+
+    def resolve(requested_template, resource, *, refresh_if_missing=True):
+        assert requested_template == template
+        query = resource['query']
+        if query['suffix'] == 'probseg':
+            assert query['label'] == 'GM'
+            queried.append('gm_probseg')
+            return aux_file
+        if query.get('segmentation') == 'aparcaseg':
+            queried.append('aparcaseg')
+            return aux_file
+        if query['extension'] == '.tsv':
+            return str(table)
+        return {'T1w': fixed, 'mask': brain, 'dseg': atlas_file}[query['suffix']]
+
+    monkeypatch.setattr(atlas, '_resolve_resource', resolve)
+    metadata = {'FrameTimesStart': [0, 10, 40], 'FrameDuration': [10, 30, 60], 'Units': 'Bq/mL'}
+    wf = init_pet_only_target_wf(
+        pet_file=source,
+        metadata=metadata,
+        reference=Reference(template, {'res': 2}),
+        name='test_target',
+        registration_cache={'warped': fixed, 'forward': 'forward.h5', 'inverse': 'inverse.h5'},
+        resampling_cache={'pet': source, 'support': support_file},
+    )
+    wf.base_dir = str(tmp_path / 'work')
+    wf.config['execution']['crashdump_dir'] = str(tmp_path)
+    wf.run(plugin='Linear')
+    assert queried == ([auxiliary] if auxiliary else [])
+
+    out = config.execution.petprep_dir / 'sub-01' / 'ses-02' / 'pet'
+    prefix = f'sub-01_ses-02_trc-FDG_run-1_space-{template}_res-2_label-{region}'
+    mask = nb.load(out / f'{prefix}_desc-ref_seg-{segmentation}_mask.nii.gz')
+    np.testing.assert_array_equal(mask.get_fdata(), expected)
+    np.testing.assert_allclose(mask.affine, grid)
+    morph = pd.read_csv(out / f'{prefix}_desc-ref_seg-{segmentation}_morph.tsv', sep='\t')
+    assert morph['volume-mm3'].tolist() == [8 * expected.sum()]
+    tac = out / f'{prefix}_desc-preproc_seg-{segmentation}_tacs.tsv'
+    curves = pd.read_csv(tac, sep='\t')
+    assert list(curves.columns) == ['frame_start', 'frame_end', region]
+    np.testing.assert_array_equal(curves['frame_start'], [0, 10, 40])
+    np.testing.assert_array_equal(curves['frame_end'], [10, 40, 100])
+    np.testing.assert_allclose(curves[region], [0, 2 * gradient[expected].mean(), np.nan])
+    sidecar = json.loads(tac.with_suffix('.json').read_text())
+    assert sidecar['Units'] == 'Bq/mL'
+    assert sidecar['ReferenceMaskSubjectSpecific'] is False
+    morph_sidecar = out / f'{prefix}_desc-ref_seg-{segmentation}_morph.json'
+    assert json.loads(morph_sidecar.read_text())['SubjectSpecific'] is False
+    assert sidecar['ReferenceRegion'] == region
+    assert sidecar['MeasurementSpace'] == template
+    if auxiliary:
+        assert sidecar['Resources'][auxiliary]['Filename'] == Path(aux_file).name
+    else:
+        assert sidecar['ReferenceMaskDefinition'] == {'refmask_indices': list(indices)}
+    assert len(list(out.glob('*_tacs.tsv'))) == 2  # Regional and reference TACs coexist.
 
 
 def test_template_labels_morph_and_tacs(tmp_path, monkeypatch):

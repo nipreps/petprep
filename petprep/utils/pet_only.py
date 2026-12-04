@@ -111,30 +111,93 @@ def template_resources(template, specification):
     return resources
 
 
-def resolve_resources(template, specification, segmentation):
-    """Resolve the output template, mask and matching TemplateFlow dseg image/TSV pair."""
+def _templateflow_file(resource, *, fallback_template=None):
+    """Find a resource and record the exact query and file that supplied it."""
     import hashlib
 
+    from petprep.utils.atlas import TemplateFlowResourceNotFound, _resolve_resource
+
+    if fallback_template:
+        try:
+            path = _resolve_resource(resource['template'], resource, refresh_if_missing=False)
+        except TemplateFlowResourceNotFound:
+            resource = {**resource, 'template': fallback_template}
+            path = _resolve_resource(fallback_template, resource)
+    else:
+        path = _resolve_resource(resource['template'], resource)
+
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return path, {
+        'Source': 'TemplateFlow',
+        'Query': {**resource['query'], 'template': resource['template']},
+        'Filename': Path(path).name,
+        'SHA256': digest.hexdigest(),
+    }
+
+
+def _warp_template_labels(image, source_space, target_space, reference, output):
+    """Apply the published source-to-target nonlinear mapping to discrete labels."""
+    from nipype.interfaces.ants import ApplyTransforms
+
+    transform, metadata = _templateflow_file(
+        {
+            'template': target_space,
+            'query': {'from': source_space, 'mode': 'image', 'suffix': 'xfm', 'extension': '.h5'},
+        }
+    )
+    result = ApplyTransforms(
+        dimension=3,
+        input_image=image,
+        reference_image=reference,
+        transforms=[transform],
+        interpolation='NearestNeighbor',
+        float=True,
+        num_threads=1,
+        output_image=str(Path.cwd() / output),
+    ).run()
+    return result.outputs.output_image, metadata
+
+
+def resolve_resources(template, specification, segmentation):
+    """Resolve the output template, mask and matching TemplateFlow dseg image/TSV pair."""
     import pandas as pd
 
-    from petprep.utils.atlas import _resolve_resource, templateflow_atlas_resources
-    from petprep.utils.pet_only import template_resources
+    from petprep.utils.atlas import templateflow_atlas_resources
+    from petprep.utils.pet_only import (
+        _templateflow_file,
+        _warp_template_labels,
+        template_resources,
+    )
 
     spec = dict(specification)
     resources = template_resources(template, spec)
     resources.update(templateflow_atlas_resources(segmentation, template, spec))
-    queries = {
-        name: {**resource['query'], 'template': resource['template']}
-        for name, resource in resources.items()
-    }
+    # The cerebellar atlas is distributed in MNI6. Only transfer it to 2009c
+    # with the published inter-template warp, and only outside cohort spaces.
+    use_mni6 = (
+        segmentation == 'Diedrichsen2009'
+        and template == 'MNI152NLin2009cAsym'
+        and spec.get('cohort') is None
+    )
     paths = {}
+    records = {}
     for name, resource in resources.items():
+        fallback = None
+        if use_mni6 and name in ('segmentation', 'labels'):
+            if name == 'labels' and records['segmentation']['Query']['template'] != template:
+                resource = {**resource, 'template': 'MNI152NLin6Asym'}
+            else:
+                fallback = 'MNI152NLin6Asym'
         try:
-            paths[name] = _resolve_resource(resource['template'], resource)
+            paths[name], records[name] = _templateflow_file(resource, fallback_template=fallback)
         except ValueError as exc:
+            query = {**resource['query'], 'template': resource['template']}
             raise ValueError(
                 f'PET-only {name} unavailable for space {template}, --seg {segmentation}. '
-                f'TemplateFlow query: {queries[name]}. Install or publish the matching '
+                f'TemplateFlow query: {query}. Install or publish the matching '
                 f'resource in TemplateFlow; PET-only mode does not estimate subject-specific '
                 f'segmentations or use label tables from outside TemplateFlow. {exc}'
             ) from exc
@@ -168,22 +231,87 @@ def resolve_resources(template, specification, segmentation):
     unknown = set(atlas_indices) - set(indices) - {0}
     if unknown:
         raise ValueError(f'Atlas labels missing from its table: {sorted(unknown)}')
+    source_space = records['segmentation']['Query']['template']
+    if source_space != template:
+        # Preset morphology is defined on the atlas's 1 mm grid even when
+        # the final quantitative PET is sampled at a coarser resolution.
+        reference = paths['template']
+        if resources['template']['query']['resolution'] != 1:
+            target = template_resources(template, {**spec, 'res': 1})['template']
+            reference, records['segmentation_reference'] = _templateflow_file(target)
+        paths['segmentation'], records['segmentation_transform'] = _warp_template_labels(
+            paths['segmentation'], source_space, template, reference, 'target_dseg.nii.gz'
+        )
+        records['segmentation']['Interpolation'] = 'NearestNeighbor'
     provenance = {
         'Template': template,
         'RegistrationContrast': 'T1w',
         'Atlas': segmentation,
         'SegmentationSource': 'TemplateFlow',
-        'Resources': {
-            name: {
-                'Source': 'TemplateFlow',
-                'Query': queries[name],
-                'Filename': Path(path).name,
-                'SHA256': hashlib.sha256(Path(path).read_bytes()).hexdigest(),
-            }
-            for name, path in paths.items()
-        },
+        'Resources': records,
     }
     return paths['template'], paths['mask'], paths['segmentation'], paths['labels'], provenance
+
+
+def prepare_refmask_resource(template, specification, resource, reference):
+    """Align the auxiliary image required by a reference-mask preset to its atlas."""
+    from nibabel.processing import resample_from_to
+
+    from petprep.utils.pet_only import _templateflow_file, _warp_template_labels
+
+    cohort = dict(specification).get('cohort')
+    query = {
+        'resolution': 1,
+        'extension': '.nii.gz',
+        'space': None,
+        'cohort': cohort,
+        'atlas': None,
+        'desc': None,
+    }
+    fallback = None
+    if resource == 'aparcaseg':
+        query.update(segmentation='aparcaseg', suffix='dseg')
+        if template == 'MNI152NLin6Asym' and cohort is None:
+            fallback = 'MNI152NLin2009cAsym'
+    elif resource == 'gm_probseg':
+        query.update(label='GM', suffix='probseg')
+    else:
+        raise ValueError(f'Unknown PET-only reference-mask resource: {resource}')
+
+    source, metadata = _templateflow_file(
+        {'template': template, 'query': query}, fallback_template=fallback
+    )
+    source_space = metadata['Query']['template']
+    image = nb.load(source)
+    data = np.asanyarray(image.dataobj)
+    if image.ndim != 3 or not np.isfinite(data).all() or not np.any(data):
+        raise ValueError(f'TemplateFlow {resource} must be a finite, nonempty 3D image.')
+    if resource == 'gm_probseg':
+        if data.min() < 0 or data.max() > 1:
+            raise ValueError('TemplateFlow GM probabilities must be between 0 and 1.')
+    elif not np.equal(data, np.rint(data)).all():
+        raise ValueError('TemplateFlow aparcaseg must contain discrete integer labels.')
+
+    if source_space != template:
+        aligned, metadata['Transform'] = _warp_template_labels(
+            source, source_space, template, reference, 'aligned_aparcaseg.nii.gz'
+        )
+        metadata['Interpolation'] = 'NearestNeighbor'
+        return aligned, metadata
+
+    target = nb.load(reference)
+    if image.shape == target.shape and np.allclose(image.affine, target.affine):
+        metadata['Interpolation'] = 'None'
+        return source, metadata
+
+    order = 0 if resource == 'aparcaseg' else 1
+    if order == 1:
+        image = nb.Nifti1Image(np.asarray(data, dtype='float32'), image.affine)
+    sampled = resample_from_to(image, (target.shape, target.affine), order=order)
+    aligned = Path.cwd() / f'aligned_{resource}.nii.gz'
+    sampled.to_filename(aligned)
+    metadata['Interpolation'] = 'NearestNeighbor' if order == 0 else 'Linear'
+    return str(aligned), metadata
 
 
 def prepare_reference(pet_file, motion_reference, metadata, strategy):

@@ -119,7 +119,13 @@ def templateflow_atlas_resources(
     return resources
 
 
-def _resolve_resource(template: str, resource: dict[str, Any], *, unique: bool = True) -> str:
+class TemplateFlowResourceNotFound(ValueError):
+    """The TemplateFlow catalog contains no match for the requested resource."""
+
+
+def _resolve_resource(
+    template: str, resource: dict[str, Any], *, unique: bool = True, refresh_if_missing: bool = True
+) -> str:
     """Resolve a single atlas resource to a filesystem path."""
 
     source = resource.get('source', 'templateflow')
@@ -131,11 +137,11 @@ def _resolve_resource(template: str, resource: dict[str, Any], *, unique: bool =
         query = {**resource.get('query', {}), 'template': resource.get('template', template)}
         result = tf.get(**query)
         # A newly published atlas may be absent from the client's bundled index.
-        if not result and TF_AUTOUPDATE:
+        if not result and refresh_if_missing and TF_AUTOUPDATE:
             update(silent=True)
             result = tf.get(**query)
         if not result:
-            raise ValueError(f'No files found for atlas resource: {resource}')
+            raise TemplateFlowResourceNotFound(f'No files found for atlas resource: {resource}')
         if isinstance(result, (list, tuple)):
             if unique and len(result) != 1:
                 raise ValueError(f'Ambiguous atlas resource ({len(result)} matches): {resource}')

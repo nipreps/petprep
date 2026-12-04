@@ -1,5 +1,6 @@
 """Experimental PET-only preprocessing using the requested standard spaces."""
 
+import json
 import sys
 
 from nipype.interfaces import utility as niu
@@ -9,7 +10,9 @@ from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 from niworkflows.interfaces.header import ValidateImage
 
 from ... import config
+from ...data import load as load_data
 from ...interfaces.pet_only import PETOnlyDataSink
+from ...interfaces.reference_mask import ExtractRefRegion
 from ...interfaces.reports import AboutSummary, SubjectSummary
 from ...interfaces.resampling import ResampleSeries
 from ...utils.misc import estimate_pet_mem_usage
@@ -17,6 +20,7 @@ from ...utils.pet_only import (
     collect_pet_only_derivatives,
     identity_motion,
     prepare_reference,
+    prepare_refmask_resource,
     read_metadata,
     resolve_resources,
     sampling_support,
@@ -31,14 +35,18 @@ from ...utils.pet_only_reuse import (
     registration_metadata,
     resampling_metadata,
 )
+from ...utils.reference_mask import mask_to_stats, reference_mask_segmentation_name
 from .apply import init_pet_volumetric_resample_wf
 from .hmc import init_pet_hmc_wf, plan_hmc_resource_policy
 from .normalization import init_pet_template_reg_wf
 from .outputs import init_ds_hmc_wf, init_ds_petref_wf
+from .ref_tacs import resample_mask_to_pet
 from .tacs import init_pet_tacs_wf
 
+_COVERAGE_POLICY = 'n/a when any voxel in a region lacks measured support in that frame'
 
-def _function(function, inputs, outputs, name):
+
+def _function(function, inputs, outputs, name, **node_options):
     return pe.Node(
         niu.Function(
             function=function,
@@ -47,6 +55,7 @@ def _function(function, inputs, outputs, name):
             imports=['from pathlib import Path', 'import nibabel as nb', 'import numpy as np'],
         ),
         name=name,
+        **node_options,
     )
 
 
@@ -289,6 +298,150 @@ def init_pet_only_prepare_wf(
     return workflow
 
 
+def _with_atlas_source_space(provenance, metadata):
+    """Report the template that supplied the atlas, including a selected cohort."""
+    query = provenance['Resources']['segmentation']['Query']
+    space = query['template']
+    if query.get('cohort') is not None:
+        space += f'+{query["cohort"]}'
+    return {**metadata, 'AtlasSourceSpace': space}
+
+
+def _refmask_metadata(mask_metadata, tac_metadata, provenance, gm_probseg=None, aparcaseg=None):
+    """Record the atlas, spatial transforms and auxiliary image used to define the mask."""
+    from petprep.workflows.pet.pet_only import _with_atlas_source_space
+
+    resources = dict(provenance['Resources'])
+    if gm_probseg is not None:
+        resources['gm_probseg'] = gm_probseg
+    if aparcaseg is not None:
+        resources['aparcaseg'] = aparcaseg
+    region = _with_atlas_source_space(provenance, {**mask_metadata, 'Resources': resources})
+    return (
+        {**region, 'SubjectSpecific': False},
+        {**tac_metadata, **region, 'ReferenceMaskSubjectSpecific': False},
+    )
+
+
+def init_pet_only_refmask_wf(*, pet_file, reference, metadata, name='pet_refmask_wf'):
+    """Apply the reference-region recipe on the atlas grid and measure it on the PET grid."""
+    workflow = Workflow(name=name)
+    inputnode = pe.Node(
+        niu.IdentityInterface(
+            fields=['segmentation', 'provenance', 'pet_file', 'support', 'metadata']
+        ),
+        name='inputnode',
+    )
+    template, spec = reference.space, reference.spec
+    space = template + (f'+{spec["cohort"]}' if 'cohort' in spec else '')
+    region = config.workflow.ref_mask_name
+    seg = config.workflow.seg
+    workflow.__desc__ = (
+        f'The {region} reference mask was generated on the {seg} atlas grid and sampled '
+        'on the normalized PET grid with nearest-neighbor interpolation. Mean activity '
+        'was extracted for each frame with complete coverage of the reference mask.'
+    )
+    preset_seg = reference_mask_segmentation_name(seg)
+    config_path = load_data('reference_mask/config.json')
+    extract = pe.Node(
+        ExtractRefRegion(
+            segmentation_type=preset_seg, region_name=region, config_file=str(config_path)
+        ),
+        name='extract_refregion',
+    )
+    if config.workflow.ref_mask_index is not None:
+        indices = list(config.workflow.ref_mask_index)
+        extract.inputs.override_indices = indices
+        definition = {'refmask_indices': indices}
+    else:
+        definition = json.loads(config_path.read_text())[preset_seg][region]
+
+    sidecars = _function(
+        _refmask_metadata,
+        ['mask_metadata', 'tac_metadata', 'provenance', 'gm_probseg', 'aparcaseg'],
+        ['mask', 'tac'],
+        'refmask_metadata',
+    )
+    sidecars.inputs.mask_metadata = {
+        'Atlas': seg,
+        'ReferenceRegion': region,
+        'ReferenceMaskDefinition': definition,
+        'MeasurementSpace': space,
+    }
+    sidecars.inputs.tac_metadata = {
+        **metadata,
+        'ExtractionSpace': space,
+        'CoveragePolicy': _COVERAGE_POLICY,
+    }
+    required = []
+    if definition.get('gm_prob_threshold', 0) > 0:
+        required.append(('gm_probseg', 'gm_probseg'))
+    if 'cerebellar_cortex_indices' in definition:
+        required.append(('aparcaseg', 'aparcaseg_file'))
+    for auxiliary, field in required:
+        prepare = _function(
+            prepare_refmask_resource,
+            ['template', 'specification', 'resource', 'reference'],
+            ['aligned_file', 'provenance'],
+            f'prepare_{auxiliary}',
+            run_without_submitting=True,
+            mem_gb=1.5 if auxiliary == 'aparcaseg' else 0.5,
+        )
+        prepare.inputs.template = template
+        prepare.inputs.specification = spec
+        prepare.inputs.resource = auxiliary
+        workflow.connect(inputnode, 'segmentation', prepare, 'reference')
+        workflow.connect(prepare, 'aligned_file', extract, field)
+        workflow.connect(prepare, 'provenance', sidecars, auxiliary)
+
+    sample = _function(
+        resample_mask_to_pet, ['mask_file', 'pet_file'], ['out_file'], 'sample_refmask'
+    )
+    morph = _function(mask_to_stats, ['mask_file', 'mask_name'], ['out_file'], 'make_morphtsv')
+    morph.inputs.mask_name = region
+    tacs = init_pet_tacs_wf(name='pet_ref_tacs_wf', resample_to_segmentation=False)
+    entities = {
+        'space': space,
+        'resolution': spec.get('res', 1),
+        'seg': seg,
+        'label': region,
+        'allowed_entities': ('seg',),
+    }
+    ds_mask = _sink(
+        pet_file,
+        'ds_refmask',
+        desc='ref',
+        suffix='mask',
+        extension='.nii.gz',
+        compress=True,
+        **entities,
+    )
+    table_entities = {**entities, 'extension': '.tsv', 'check_hdr': False}
+    ds_morph = _sink(pet_file, 'ds_ref_morph', desc='ref', suffix='morph', **table_entities)
+    ds_tac = _sink(pet_file, 'ds_ref_tacs', desc='preproc', suffix='tacs', **table_entities)
+    workflow.connect([
+        (inputnode, extract, [('segmentation', 'seg_file')]),
+        (inputnode, sidecars, [('provenance', 'provenance')]),
+        (extract, sample, [('refmask_file', 'mask_file')]),
+        (inputnode, sample, [('pet_file', 'pet_file')]),
+        (sample, morph, [('out_file', 'mask_file')]),
+        # The one-row morph table also provides the index/name lookup for the binary mask.
+        (morph, tacs, [('out_file', 'inputnode.dseg_tsv')]),
+        (sample, tacs, [('out_file', 'inputnode.segmentation')]),
+        (inputnode, tacs, [
+            ('pet_file', 'inputnode.pet_file'), ('support', 'inputnode.support'),
+            ('metadata', 'inputnode.metadata'),
+        ]),
+        (sample, ds_mask, [('out_file', 'in_file')]),
+        (morph, ds_morph, [('out_file', 'in_file')]),
+        (tacs, ds_tac, [('outputnode.timeseries', 'in_file')]),
+        (sidecars, ds_mask, [('mask', 'meta_dict')]),
+        (sidecars, ds_morph, [('mask', 'meta_dict')]),
+        (sidecars, ds_tac, [('tac', 'meta_dict')]),
+    ])  # fmt:skip
+    return workflow
+
+
 def init_pet_only_target_wf(
     *,
     pet_file,
@@ -315,6 +468,9 @@ def init_pet_only_target_wf(
         ['template', 'specification', 'segmentation'],
         ['template', 'mask', 'segmentation', 'labels', 'provenance'],
         'resources',
+        # Fetch shared files serially. The cerebellar atlas can require a nonlinear warp.
+        run_without_submitting=True,
+        mem_gb=1.5 if config.workflow.seg == 'Diedrichsen2009' else 0.2,
     )
     resources.inputs.template = template
     resources.inputs.specification = spec
@@ -426,6 +582,18 @@ def init_pet_only_target_wf(
     metadata_file = _function(write_metadata, ['metadata'], ['out_file'], 'metadata')
     metadata_file.inputs.metadata = metadata
     tacs = init_pet_tacs_wf(resample_to_segmentation=False)
+    if config.workflow.ref_mask_name:
+        refmask = init_pet_only_refmask_wf(
+            pet_file=pet_file, reference=reference, metadata=metadata
+        )
+        workflow.connect([
+            (resources, refmask, [
+                ('segmentation', 'inputnode.segmentation'), ('provenance', 'inputnode.provenance'),
+            ]),
+            (resample, refmask, [('outputnode.pet_file', 'inputnode.pet_file')]),
+            (support_resample, refmask, [('outputnode.pet_file', 'inputnode.support')]),
+            (metadata_file, refmask, [('out_file', 'inputnode.metadata')]),
+        ])  # fmt:skip
     workflow.connect(
         [
             (inputnode, registration, [('petref', 'inputnode.petref')]),
@@ -463,6 +631,7 @@ def init_pet_only_target_wf(
     ds_morph = _sink(
         pet_file, 'ds_morph', suffix='morph', extension='.tsv', check_hdr=False, **atlas_entities
     )
+    tac_metadata = {**metadata, 'ExtractionSpace': space, 'CoveragePolicy': _COVERAGE_POLICY}
     ds_tacs = _sink(
         pet_file,
         'ds_tacs',
@@ -470,13 +639,6 @@ def init_pet_only_target_wf(
         desc='preproc',
         extension='.tsv',
         check_hdr=False,
-        meta_dict={
-            **metadata,
-            'ExtractionSpace': space,
-            'AtlasSourceSpace': space,
-            'CoveragePolicy': 'n/a when any voxel in a region lacks measured '
-            'support in that frame',
-        },
         **atlas_entities,
     )
     ds_support = _sink(
@@ -545,6 +707,11 @@ def init_pet_only_target_wf(
             (resources, ds_labels, [('labels', 'in_file')]),
             (labels, ds_morph, [('morph', 'in_file'), ('morph_metadata', 'meta_dict')]),
             (tacs, ds_tacs, [('outputnode.timeseries', 'in_file')]),
+            (
+                resources,
+                ds_tacs,
+                [(('provenance', _with_atlas_source_space, tac_metadata), 'meta_dict')],
+            ),
             (resources, provenance_file, [('provenance', 'metadata')]),
             (provenance_file, ds_resources, [('out_file', 'in_file')]),
             (resources, ds_resources, [('provenance', 'meta_dict')]),
