@@ -10,6 +10,13 @@ from .tacs import ExtractRefTAC, ExtractTACs
 
 class DerivativesDataSink(_DDSink):
     out_path_base = ''
+    # NiWorkflows < 1.17 inserts unregistered entities before the suffix. Register
+    # seg here so the patterns control its position on all supported versions.
+    _config_entities = _DDSink._config_entities | {'seg'}
+    _file_patterns = tuple(
+        pattern if '{seg}' in pattern else pattern.replace('_{suffix', '[_seg-{seg}]_{suffix')
+        for pattern in _DDSink._file_patterns
+    )
 
 
 __all__ = (

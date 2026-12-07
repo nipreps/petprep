@@ -12,6 +12,8 @@ import pytest
 
 from petprep import config
 from petprep.cli.parser import parse_args
+from petprep.interfaces import DerivativesDataSink
+from petprep.interfaces.pet_only import PETOnlyDataSink
 from petprep.interfaces.tacs import ExtractTACs
 from petprep.tests.test_config import _reset_config
 from petprep.utils import atlas
@@ -480,8 +482,6 @@ def _check_default_extraction_grid(tmp_path, reference):
     [('dseg', '.tsv'), ('morph', '.tsv'), ('tacs', '.tsv'), ('xfm', '.h5')],
 )
 def test_derivative_resolutions_do_not_collide(tmp_path, suffix, extension):
-    from petprep.interfaces.pet_only import PETOnlyDataSink
-
     source = tmp_path / 'sub-01_ses-02_task-rest_trc-FDG_rec-ac_run-1_pet.nii.gz'
     nb.Nifti1Image(np.zeros((3, 3, 3)), np.eye(4)).to_filename(source)
     input_file = tmp_path / f'input{extension}'
@@ -511,6 +511,43 @@ def test_derivative_resolutions_do_not_collide(tmp_path, suffix, extension):
         assert path.parent.parent.name == 'ses-02'
         paths.append(path)
     assert paths[0] != paths[1]
+
+
+@pytest.mark.parametrize(
+    ('sink', 'datatype', 'desc', 'suffix', 'extension'),
+    [
+        (PETOnlyDataSink, 'pet', 'preproc', 'tacs', '.tsv'),
+        (PETOnlyDataSink, 'figures', 'templateatlas', 'pet', '.svg'),
+        (DerivativesDataSink, 'figures', 'atlasrois', 'pet', '.svg'),
+    ],
+)
+def test_atlas_derivatives_do_not_collide(tmp_path, sink, datatype, desc, suffix, extension):
+    source = tmp_path / 'sub-01_pet.nii.gz'
+    source.touch()
+    expected = {}
+    for segmentation in ('gtm', 'Diedrichsen2009', None):
+        marker = segmentation or 'unsegmented'
+        payload = f'<svg><title>{marker}</title></svg>' if datatype == 'figures' else f'{marker}\n'
+        input_file = tmp_path / f'{marker}{extension}'
+        input_file.write_text(payload)
+        result = sink(
+            source_file=str(source),
+            in_file=str(input_file),
+            base_directory=str(tmp_path / 'out'),
+            datatype=datatype,
+            suffix=suffix,
+            desc=desc,
+            extension=extension,
+            check_hdr=False,
+            **({'seg': segmentation, 'allowed_entities': ('seg',)} if segmentation else {}),
+        ).run(cwd=str(tmp_path))
+        path = Path(result.outputs.out_file)
+        seg_entity = f'_seg-{segmentation}' if segmentation else ''
+        assert path.name == f'sub-01_desc-{desc}{seg_entity}_{suffix}{extension}'
+        expected[path] = payload
+
+    for path, payload in expected.items():
+        assert path.read_text() == payload
 
 
 def test_static_reference_is_3d(tmp_path, monkeypatch):
