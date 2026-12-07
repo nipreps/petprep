@@ -1,65 +1,54 @@
 """Methods text for PET-only preprocessing and template-space measurements."""
 
+import json
+from pathlib import Path
+
 from ...utils.atlas import TEMPLATEFLOW_SEGMENTATIONS, atlas_citation, load_atlas_config
+from .hmc import describe_hmc
 
 
-def motion_description(
-    nvols,
-    *,
-    enabled,
-    reused=False,
-    first_frame=0,
-    fwhm=None,
-    initial_frame='auto',
-    fixed_frame=False,
-    subsample_threshold=None,
-    memory_policy='auto',
-):
-    """Describe the motion model actually used for this PET acquisition."""
-    if nvols == 1:
-        return (
-            'The static PET acquisition contained a single frame and used an identity transform.'
-        )
-    if not enabled:
-        return (
-            'Head-motion correction was disabled. Each PET frame was assigned an identity '
-            'transform.'
-        )
-    if reused:
-        return (
-            'The within-run PET motion reference and the framewise head-motion transforms '
-            'were reused from existing derivatives.'
-        )
+def _json_object(path):
+    """Read optional derivative provenance, including legacy files without a sidecar."""
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
-    text = (
-        "For dynamic PET acquisitions requiring motion estimation, FreeSurfer's "
-        '`mri_robust_template` [@fs_template; @mri_robust_template] estimated '
-        'rigid-body head motion (three translations and three rotations) relative to a '
-        'within-run PET reference. '
+
+def _generated_by_petprep(transform, provenance):
+    """Identify the producer of a legacy HMC derivative from BIDS provenance."""
+    if 'GeneratedBy' not in provenance and 'PipelineDescription' not in provenance:
+        for parent in transform.parents:
+            description = parent / 'dataset_description.json'
+            if description.is_file():
+                provenance = _json_object(description)
+                break
+    generators = provenance.get('GeneratedBy')
+    producer = (
+        generators[0]
+        if isinstance(generators, list) and generators
+        else provenance.get('PipelineDescription')
     )
-    smoothing = f'Gaussian-smoothed ({fwhm:g} mm FWHM) and ' if fwhm else ''
-    text += (
-        f'For motion estimation, the PET frames were {smoothing}thresholded at 20% of '
-        'their robust intensity range. '
-    )
-    if first_frame:
-        text += (
-            f'Motion estimation began at frame {first_frame + 1} (counting from 1). '
-            'Earlier frames received the transform of the first frame included in the fit. '
+    return isinstance(producer, dict) and str(producer.get('Name')).casefold() == 'petprep'
+
+
+def cached_motion_description(transform):
+    """Describe the original estimation using provenance from the selected transform."""
+    transform = Path(transform)
+    sidecar = _json_object(transform.with_suffix('.json'))
+    parameters = sidecar.get('HeadMotionCorrection')
+    if isinstance(parameters, dict) and parameters.get('Command') == 'mri_robust_template':
+        method = describe_hmc(parameters)
+    elif parameters is None and _generated_by_petprep(transform, sidecar):
+        # Historical PETPrep transform sidecars have Sources but no fitting options.
+        method = describe_hmc({})
+    else:
+        return (
+            'Dynamic PET frames were aligned to a within-run PET reference using framewise '
+            'transforms reused from the supplied derivatives.'
         )
-    initial = (
-        'the frame with the highest total uptake among the included frames'
-        if initial_frame in (None, 'auto')
-        else f'frame {int(initial_frame) + 1} of the included frames'
-    )
-    text += f'The fit was initialized with {initial}.'
-    if fixed_frame:
-        text += ' The initial frame was held fixed during registration.'
-    if subsample_threshold is not None:
-        text += f' The spatial subsampling threshold was {subsample_threshold} voxels.'
-    if memory_policy == 'off':
-        text += ' Automatic HMC memory safeguards were disabled (`--hmc-memory-policy off`).'
-    return text
+    return method + ' The resulting motion reference and framewise transforms were reused.'
 
 
 def reference_description(strategy, nvols, *, motion_enabled, reused=False):
@@ -78,24 +67,23 @@ def reference_description(strategy, nvols, *, motion_enabled, reused=False):
         )
     else:  # With motion correction disabled, the within-run reference is itself a TWA.
         reference = f'a frame-duration-weighted average of all {frames}'
+    text = f'The PET registration reference was {reference}.'
     if reused:
-        return f'The previously generated registration reference ({reference}) was reused.'
-    return f'The PET registration reference was {reference}.'
+        text += ' This reference image was reused in the present analysis.'
+    return text
 
 
 def resampling_description(*, reused=False):
     """Describe the quantitative PET output and the framewise map of sampling support."""
-    if reused:
-        return (
-            'The normalized PET series and its framewise sampling-support map were reused '
-            'from matching derivatives.'
-        )
-    return (
+    text = (
         'The framewise transforms were composed with the PET-to-template transform to '
         'resample each original PET frame once onto the output grid using cubic spline '
-        'interpolation. A map of finite source voxels was resampled for each frame with '
-        'linear interpolation to track measured PET coverage.'
+        'interpolation. A framewise sampling-support map was generated by resampling a '
+        'binary mask of finite source voxels with linear interpolation.'
     )
+    if reused:
+        text += ' The normalized PET series and its support map were reused in this analysis.'
+    return text
 
 
 def atlas_description(seg: str) -> str:

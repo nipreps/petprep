@@ -42,12 +42,12 @@ from ...utils.pet_only_reuse import (
 )
 from ...utils.reference_mask import mask_to_stats, reference_mask_segmentation_name
 from .apply import init_pet_volumetric_resample_wf
-from .hmc import get_start_frame, init_pet_hmc_wf, plan_hmc_resource_policy
+from .hmc import init_pet_hmc_wf, plan_hmc_resource_policy
 from .normalization import init_pet_template_reg_wf, registration_description
 from .outputs import init_ds_hmc_wf, init_ds_petref_wf
 from .pet_only_methods import (
     atlas_description,
-    motion_description,
+    cached_motion_description,
     reference_description,
     reference_region_description,
     resampling_description,
@@ -116,7 +116,7 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
         name='outputnode',
     )
     if motion_xfm:
-        workflow.__desc__ = motion_description(nvols, enabled=motion_enabled, reused=True) + '\n\n'
+        workflow.__desc__ = cached_motion_description(motion_xfm) + '\n\n'
         config.loggers.workflow.info(
             'PET Stage 1: Found head motion correction transforms and petref - skipping Stage 1'
         )
@@ -139,32 +139,18 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
                 'planned_memory_gb': mem_gb['filesize'],
                 'fixed_frame': config.workflow.hmc_fix_frame,
                 'subsample_threshold': None,
-                'start_frame': get_start_frame(
-                    metadata.get('FrameDuration'),
-                    config.workflow.hmc_start_time,
-                    metadata.get('FrameTimesStart'),
-                ),
             }
-        hmc_settings = {
-            'fwhm': config.workflow.hmc_fwhm,
-            'initial_frame': config.workflow.hmc_init_frame,
-            'fixed_frame': policy['fixed_frame'],
-            'subsample_threshold': policy['subsample_threshold'],
-            'memory_policy': config.workflow.hmc_memory_policy,
-        }
         hmc = init_pet_hmc_wf(
             mem_gb=max(mem_gb['filesize'], policy['planned_memory_gb']),
             omp_nthreads=threads,
             start_time=config.workflow.hmc_start_time,
             frame_durations=metadata.get('FrameDuration'),
             frame_start_times=metadata.get('FrameTimesStart'),
-            **hmc_settings,
-        )
-        hmc.__desc__ = (
-            motion_description(
-                nvols, enabled=True, first_frame=policy['start_frame'], **hmc_settings
-            )
-            + '\n\n'
+            fwhm=config.workflow.hmc_fwhm,
+            initial_frame=config.workflow.hmc_init_frame,
+            fixed_frame=policy['fixed_frame'],
+            subsample_threshold=policy['subsample_threshold'],
+            memory_policy=config.workflow.hmc_memory_policy,
         )
         ds_hmc = init_ds_hmc_wf(
             bids_root=config.execution.bids_dir, output_dir=config.execution.petprep_dir
@@ -179,7 +165,14 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
         workflow.connect(
             [
                 (validate, hmc, [('out_file', 'inputnode.pet_file')]),
-                (hmc, ds_hmc, [('outputnode.xforms', 'inputnode.xforms')]),
+                (
+                    hmc,
+                    ds_hmc,
+                    [
+                        ('outputnode.xforms', 'inputnode.xforms'),
+                        ('outputnode.motion_metadata', 'inputnode.motion_metadata'),
+                    ],
+                ),
                 (hmc, ds_ref, [('outputnode.petref', 'inputnode.petref')]),
                 (ds_hmc, buffer, [('outputnode.xforms', 'motion_xfm')]),
                 (ds_ref, buffer, [('outputnode.petref', 'motion_reference')]),
@@ -187,7 +180,11 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
         )
     else:
         config.loggers.workflow.info('PET Stage 1: Using identity motion transforms')
-        workflow.__desc__ = motion_description(nvols, enabled=False) + '\n\n'
+        workflow.__desc__ = (
+            'The static PET acquisition contained a single frame and used an identity transform.'
+            if nvols == 1
+            else 'Head-motion correction was disabled. Each PET frame was assigned an identity transform.'
+        ) + '\n\n'
         identity = _function(identity_motion, ['pet_file'], ['transforms'], 'identity_motion')
         reference = _function(
             prepare_reference,

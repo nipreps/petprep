@@ -128,16 +128,31 @@ def test_pet_only_subject_requires_matching_pet(pet_only_config):
         init_pet_only_subject_wf(subject_id='01')
 
 
-@pytest.mark.parametrize('desc', [False, True])
-def test_pet_only_reuses_discovered_motion(pet_only_config, tmp_path, desc):
+@pytest.mark.parametrize(
+    ('desc', 'generator'),
+    [(False, 'PETPrep'), (True, 'PETPrep'), (True, 'Another pipeline'), (True, None)],
+)
+def test_pet_only_reuses_discovered_motion(pet_only_config, tmp_path, desc, generator):
     """--derivatives must skip HMC even with first5min and an empty work directory."""
     pet = pet_only_config / 'sub-01/pet/sub-01_pet.nii.gz'
     nb.Nifti1Image(np.ones((12, 12, 12, 3)), np.eye(4)).to_filename(pet)
     derivatives = tmp_path / 'previous'
     cache = _write_motion_cache(derivatives / 'sub-01/pet', pet, desc=desc)
+    if generator:
+        (derivatives / 'dataset_description.json').write_text(
+            json.dumps(
+                {
+                    'Name': 'Previous PET preprocessing',
+                    'BIDSVersion': '1.10.0',
+                    'DatasetType': 'derivative',
+                    'GeneratedBy': [{'Name': generator}],
+                }
+            )
+        )
     config.execution.derivatives = {'petprep': derivatives}
     config.workflow.petref = 'first5min'
     config.workflow.petref_specified = True
+    config.workflow.hmc_fwhm = 17  # The legacy derivatives do not record the original FWHM.
     workflow = init_petprep_wf()
     nodes = workflow._get_all_nodes()
     assert not any('pet_hmc_wf' in name for name in workflow.list_node_names())
@@ -153,7 +168,12 @@ def test_pet_only_reuses_discovered_motion(pet_only_config, tmp_path, desc):
     methods = workflow.visit_desc().lower()
     assert 'reused' in methods
     assert 'first 5 minutes' in methods
-    assert 'mri_robust_template' not in methods
+    assert methods.count('`mri_robust_template`') == (generator == 'PETPrep')
+    assert ('@fs_template' in methods) == (generator == 'PETPrep')
+    assert ('@mri_robust_template' in methods) == (generator == 'PETPrep')
+    if generator == 'PETPrep':
+        assert 'rigid-body' in methods
+    assert '17 mm' not in methods
     workflow._create_flat_graph()
 
 
@@ -222,27 +242,29 @@ def test_cached_motion_reference_execution(pet_only_config, tmp_path, monkeypatc
 
 def test_motion_outputs_can_be_rediscovered(pet_only_config, tmp_path, monkeypatch):
     """A new PET-only HMC fit persists the native pair for reuse in a later run."""
-    from nipype.interfaces import utility as niu
-    from nipype.pipeline import engine as pe
-
     from petprep.utils.pet_only import collect_pet_only_derivatives
     from petprep.workflows.pet import pet_only
 
     pet = pet_only_config / 'sub-01/pet/sub-01_pet.nii.gz'
     nb.Nifti1Image(np.ones((12, 12, 12, 3)), np.eye(4)).to_filename(pet)
     cache = _write_motion_cache(tmp_path / 'estimated', pet)
+    config.workflow.hmc_fwhm = 7
+    build_hmc = pet_only.init_pet_hmc_wf
 
     def estimated_hmc(**kwargs):
-        workflow = pe.Workflow(name='pet_hmc_wf')
-        inputnode = pe.Node(niu.IdentityInterface(fields=['pet_file']), name='inputnode')
-        outputnode = pe.Node(niu.IdentityInterface(fields=['petref', 'xforms']), name='outputnode')
+        # Retain the production HMC provenance while substituting the estimated images.
+        hmc = build_hmc(**kwargs)
+        hmc.remove_nodes(
+            [n for n in hmc._get_all_nodes() if n.name not in ('inputnode', 'outputnode')]
+        )
+        outputnode = hmc.get_node('outputnode')
         outputnode.inputs.petref = cache['hmc_petref']
         outputnode.inputs.xforms = cache['transforms']['hmc']
-        workflow.add_nodes([inputnode, outputnode])
-        return workflow
+        return hmc
 
     monkeypatch.setattr(pet_only, 'init_pet_hmc_wf', estimated_hmc)
     workflow = pet_only.init_pet_only_hmc_wf(pet_file=str(pet), metadata={})
+    assert '7 mm' in workflow.visit_desc()
     workflow.base_dir = str(tmp_path / 'first-work')
     workflow.run(plugin='Linear')
     recovered = collect_pet_only_derivatives(str(pet), {'petprep': config.execution.petprep_dir})
@@ -251,8 +273,13 @@ def test_motion_outputs_can_be_rediscovered(pet_only_config, tmp_path, monkeypat
         Path(recovered['transforms']['hmc']).read_bytes()
         == Path(cache['transforms']['hmc']).read_bytes()
     )
+    config.workflow.hmc_fwhm = 17
     rerun = pet_only.init_pet_only_hmc_wf(pet_file=str(pet), metadata={}, precomputed=recovered)
     assert not any('pet_hmc_wf' in name for name in rerun.list_node_names())
+    methods = rerun.visit_desc()
+    assert methods.count('`mri_robust_template`') == 1
+    assert '7 mm' in methods
+    assert '17 mm' not in methods
 
 
 def test_disabled_motion_preserves_fitted_derivatives(pet_only_config, tmp_path):
@@ -666,6 +693,11 @@ def test_pet_only_reference_region_derivatives(
     assert region in methods
     assert 'reused' in methods.lower()
     assert template in methods
+    assert methods.count('@ants') == 1
+    assert 'mutual information' in methods.lower()
+    assert '5 mm' in methods
+    assert 'cubic spline' in methods
+    assert 'linear interpolation' in methods
     assert ('@diedrichsen2009' in methods) == (segmentation == 'Diedrichsen2009')
     assert ('@greve2016gtm' in methods) == (segmentation == 'gtm')
     assert ('@schaefer2018' in methods) == segmentation.startswith('Schaefer2018')
@@ -681,7 +713,7 @@ def test_pet_only_reference_region_derivatives(
         # Cached normalization and sampling are independent in the graph.
         assert (
             methods.index('@ants')
-            < methods.index('sampling-support')
+            < methods.index('linear interpolation')
             < methods.index('@diedrichsen2009')
             < methods.index('@baker2017inferior')
         )
@@ -1260,6 +1292,8 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
     assert not any('motion_corrected' in name or name.endswith('.reference') for name in names)
     assert not any('pet_template_reg_wf.register' in name for name in names)
     assert not any(isinstance(node.interface, ResampleSeries) for node in reused._get_all_nodes())
+    # A reused registration retains the acquisition's reduced iteration schedule.
+    assert '20, 10, 5, 0' in reused.visit_desc()
     reused.config['execution']['crashdump_dir'] = str(tmp_path)
     reused.run(plugin='Linear')
     assert list(outputs.rglob('*seg-wmparc*tacs.tsv'))

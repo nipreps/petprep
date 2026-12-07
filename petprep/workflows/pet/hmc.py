@@ -51,6 +51,7 @@ HMC_AUTO_SUBSAMPLE_THRESHOLD = 200
 HMC_MIN_SUBSAMPLE_THRESHOLD = 150
 HMC_HIGH_FRAME_COUNT = 40
 HMC_HIGH_MEMORY_GB = 32.0
+HMC_ROBUST_RANGE_THRESHOLD = 20
 
 
 def get_start_frame(
@@ -275,6 +276,47 @@ class LTAList2ITK(SimpleInterface):
         return runtime
 
 
+def describe_hmc(parameters: dict) -> str:
+    """Describe PETPrep's motion estimator, with acquisition settings when recorded."""
+    text = (
+        "FreeSurfer's `mri_robust_template` [@fs_template; @mri_robust_template] estimated "
+        'rigid-body head motion by registering PET frames to a within-run PET reference. '
+        'Robust registration allowed for intensity differences between frames by estimating '
+        'an intensity scale factor. Each fitted transform described three rotations and '
+        'three translations.'
+    )
+    fwhm = parameters.get('SmoothingFWHMmm')
+    if isinstance(fwhm, (int, float)) and fwhm > 0:
+        text += f' For motion estimation, PET frames were Gaussian-smoothed ({fwhm:g} mm FWHM).'
+    threshold = parameters.get('RobustRangeThresholdPercent')
+    if isinstance(threshold, (int, float)):
+        text += f' Intensities below {threshold:g}% of each frame’s robust range were removed.'
+    first = parameters.get('FirstFittedFrame')
+    cutoff = parameters.get('FrameMidpointCutoffSeconds')
+    if isinstance(cutoff, (int, float)) and isinstance(first, int):
+        text += (
+            f' Frame selection used a {cutoff:g} s cutoff on frame midpoints. '
+            f'Estimation began at frame {first} (counting from 1).'
+        )
+    if isinstance(first, int) and first > 1:
+        text += ' Earlier frames were assigned the transform of the first fitted frame.'
+    initial = parameters.get('InitialFrame')
+    if initial == 'highest uptake':
+        text += (
+            ' The frame with the highest total uptake among the fitted frames initialized the fit.'
+        )
+    elif isinstance(initial, int):
+        text += f' Frame {initial} of the fitted frames initialized the fit (counting from 1).'
+    if parameters.get('FixedInitialFrame') is True:
+        text += ' The initial frame was held fixed during registration.'
+    subsample = parameters.get('SubsampleThresholdVoxels')
+    if isinstance(subsample, int):
+        text += f' The subsampling threshold was {subsample} voxels (`--subsample {subsample}`).'
+    if parameters.get('MemoryPolicy') == 'off':
+        text += ' Automatic HMC memory safeguards were disabled (`--hmc-memory-policy off`).'
+    return text
+
+
 def init_pet_hmc_wf(
     mem_gb: float,
     omp_nthreads: int,
@@ -357,33 +399,30 @@ def init_pet_hmc_wf(
         ITKTransform file aligning each volume to ``ref_image``
     petref
         PET reference image generated during motion estimation
+    motion_metadata
+        Original motion-estimation settings for the transform JSON sidecar
 
     """
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     workflow = Workflow(name=name)
-    workflow.__desc__ = """\
-Head-motion parameters with respect to the PET reference
-(transformation matrices, and six corresponding rotation and translation
-parameters) are estimated before any spatiotemporal filtering using
-FreeSurfer's ``mri_robust_template``.
-"""
-    if memory_policy == 'off':
-        workflow.__desc__ += """\
-Automatic HMC memory safeguards were disabled with
-:option:`--hmc-memory-policy off`.
-"""
+    parameters = {
+        'Software': 'FreeSurfer',
+        'Command': 'mri_robust_template',
+        'SmoothingFWHMmm': fwhm,
+        'RobustRangeThresholdPercent': HMC_ROBUST_RANGE_THRESHOLD,
+        'FirstFittedFrame': get_start_frame(frame_durations, start_time, frame_start_times) + 1,
+        'InitialFrame': 'highest uptake'
+        if initial_frame in (None, 'auto')
+        else int(initial_frame) + 1,
+        'FixedInitialFrame': fixed_frame,
+        'MemoryPolicy': memory_policy,
+    }
+    if frame_durations is not None and len(frame_durations):
+        parameters['FrameMidpointCutoffSeconds'] = start_time
     if subsample_threshold is not None:
-        workflow.__desc__ += f"""\
-High-memory PET HMC settings were selected from data characteristics, and
-FreeSurfer's ``mri_robust_template`` was run with
-``--subsample {int(subsample_threshold)}``.
-"""
-    if fixed_frame:
-        workflow.__desc__ += """\
-The selected initial frame was fixed during robust-template estimation,
-disabling robust-template iterations.
-"""
+        parameters['SubsampleThresholdVoxels'] = subsample_threshold
+    workflow.__desc__ = describe_hmc(parameters) + '\n\n'
 
     inputnode = pe.Node(
         niu.IdentityInterface(
@@ -394,7 +433,10 @@ disabling robust-template iterations.
     inputnode.inputs.start_time = start_time
     inputnode.inputs.frame_durations = frame_durations
     inputnode.inputs.frame_start_times = frame_start_times
-    outputnode = pe.Node(niu.IdentityInterface(fields=['xforms', 'petref']), name='outputnode')
+    outputnode = pe.Node(
+        niu.IdentityInterface(fields=['xforms', 'petref', 'motion_metadata']), name='outputnode'
+    )
+    outputnode.inputs.motion_metadata = {'HeadMotionCorrection': parameters}
 
     # Split frames
     split = pe.Node(fs.MRIConvert(out_type='niigz', split=True), name='split_frames')
@@ -431,7 +473,9 @@ disabling robust-template iterations.
         iterfield=['in_file'],
     )
     thresh = pe.MapNode(
-        fsl.maths.Threshold(thresh=20, use_robust_range=True), name='thresh', iterfield=['in_file']
+        fsl.maths.Threshold(thresh=HMC_ROBUST_RANGE_THRESHOLD, use_robust_range=True),
+        name='thresh',
+        iterfield=['in_file'],
     )
 
     # Select reference frame

@@ -65,12 +65,6 @@ def registration_description(template=None, specification=None, *, reused=False,
             citations.append(f'@{template.lower()}')
     target += f' [{"; ".join(citations)}]'
     method = 'ANTs rigid, affine, and symmetric diffeomorphic (SyN) registration [@ants]'
-    if reused:
-        return (
-            f'For direct PET registration to {target}, the transforms and warped PET reference '
-            f'were reused from matching derivatives. Their provenance specified {method} '
-            'with mutual information.'
-        )
     text = (
         f'The PET reference was registered directly to {target} using {method} with '
         "mutual information. Following Granville Matheson's CATNIP strategy, registration was "
@@ -84,6 +78,8 @@ def registration_description(template=None, specification=None, *, reused=False,
     )
     if sloppy:
         text += ' Each registration stage used the reduced iteration schedule (20, 10, 5, 0).'
+    if reused:
+        text += ' The resulting transforms and warped PET reference were reused in this analysis.'
     return text
 
 

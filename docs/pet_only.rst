@@ -40,6 +40,12 @@ normalization to each requested template, and regional measurements with the
 selected segmentation. When a reference mask is requested, it also describes
 the preset or custom labels used to construct the mask and extract the
 reference time-activity curve.
+When derivatives are reused, the methods text still describes how the PET
+frames were aligned, how the registration reference was formed, and how the
+data were normalized and resampled. PETPrep records the motion-estimation
+settings in the transform JSON sidecar under ``HeadMotionCorrection`` for both
+PET-only and PET+MRI fits. For older PETPrep derivatives that record only the
+producer, the text describes the motion estimator and omits unrecorded fit settings.
 PETPrep cites TemplateFlow and the publications associated with the selected
 atlas. A community or local TemplateFlow atlas without a publication listed in
 PETPrep is identified by its atlas name and cited through TemplateFlow.
