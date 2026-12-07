@@ -1,6 +1,7 @@
 """PET-only modality selection, shared components, and registration contracts."""
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -101,6 +102,19 @@ def test_pet_only_graph(pet_only_config, nframes, caplog):
     )
     assert any('pet_hmc_wf' in node for node in nodes) == (nframes > 1)
     assert any('ds_hmc_wf' in node for node in nodes) == (nframes > 1)
+    methods = workflow.visit_desc()
+    assert 'MNI152NLin2009cAsym' in methods
+    assert 'Schaefer2018100Parcels7Networks' in methods
+    assert '@schaefer2018' in methods
+    assert '@templateflow' in methods
+    assert 'SyN' in methods
+    assert 'mutual information' in methods.lower()
+    assert 'reference mask' not in methods.lower()
+    assert ('mri_robust_template' in methods) == (nframes > 1)
+    if nframes == 1:
+        assert 'identity' in methods.lower()
+    else:
+        assert 'weighted' in methods.lower()
     workflow._create_flat_graph()
 
 
@@ -134,6 +148,10 @@ def test_pet_only_reuses_discovered_motion(pet_only_config, tmp_path, desc):
     assert buffer.inputs.motion_xfm == cache['transforms']['hmc']
     assert next(node for node in nodes if node.name == 'reference').inputs.strategy == 'first5min'
     assert any('pet_template_reg_wf.register' in name for name in workflow.list_node_names())
+    methods = workflow.visit_desc().lower()
+    assert 'reused' in methods
+    assert 'first 5 minutes' in methods
+    assert 'mri_robust_template' not in methods
     workflow._create_flat_graph()
 
 
@@ -194,6 +212,10 @@ def test_cached_motion_reference_execution(pet_only_config, tmp_path, monkeypatc
     assert not any('pet_hmc_wf' in name for name in reused.list_node_names())
     assert not any(name.endswith('.reference') for name in reused.list_node_names())
     assert not any(isinstance(node.interface, ResampleSeries) for node in reused._get_all_nodes())
+    reference_methods = reused.get_node('pet_reference_wf').visit_desc().lower()
+    strategy_text = 'first 5 minutes' if strategy == 'first5min' else 'motion reference'
+    assert 'reused' in reference_methods
+    assert strategy_text in reference_methods
 
 
 def test_motion_outputs_can_be_rediscovered(pet_only_config, tmp_path, monkeypatch):
@@ -248,6 +270,9 @@ def test_disabled_motion_preserves_fitted_derivatives(pet_only_config, tmp_path)
     metadata = {'FrameTimesStart': [0, 10, 20], 'FrameDuration': [10, 10, 10]}
     workflow = init_pet_only_prepare_wf(pet_file=str(pet), metadata=metadata, precomputed=cache)
     workflow.base_dir = str(tmp_path / 'disabled-work')
+    methods = workflow.visit_desc().lower()
+    assert 'identity' in methods
+    assert 'mri_robust_template' not in methods
     workflow.run(plugin='Linear')
 
     reference = next(output_dir.rglob('*desc-twa_petref.nii.gz'))
@@ -599,6 +624,30 @@ def test_pet_only_reference_region_derivatives(
         f'PET Stage 6: Generating {region} reference mask from {segmentation} in {template} (res-2)'
         in caplog.messages
     )
+    methods = wf.visit_desc()
+    assert segmentation in methods
+    assert region in methods
+    assert 'reused' in methods.lower()
+    assert template in methods
+    assert ('@diedrichsen2009' in methods) == (segmentation == 'Diedrichsen2009')
+    assert ('@greve2016gtm' in methods) == (segmentation == 'gtm')
+    assert ('@schaefer2018' in methods) == segmentation.startswith('Schaefer2018')
+    assert ('@baker2017inferior' in methods) == (auxiliary == 'aparcaseg')
+    if indices is not None:
+        assert '6, 7' in methods
+    elif auxiliary == 'gm_probseg':
+        assert '0.8' in methods
+        assert 'gray matter' in methods.lower()
+    else:
+        assert 'cerebellar cortex' in methods.lower()
+        assert '8 mm' in methods
+        # Cached normalization and sampling are independent in the graph.
+        assert (
+            methods.index('@ants')
+            < methods.index('sampling-support')
+            < methods.index('@diedrichsen2009')
+            < methods.index('@baker2017inferior')
+        )
     wf.base_dir = str(tmp_path / 'work')
     wf.config['execution']['crashdump_dir'] = str(tmp_path)
     graph = wf.run(plugin='Linear')
@@ -871,6 +920,8 @@ def test_missing_templateflow_segmentation_is_actionable(tmp_path, monkeypatch, 
     'segmentation', [*atlas.SUBJECT_SEGMENTATIONS, 'wmparc', 'HOCPA', 'MASSP20']
 )
 def test_pet_only_segmentation_never_runs_subject_estimation(pet_only_config, segmentation):
+    from petprep import data
+
     config.workflow.seg = segmentation
     workflow = init_petprep_wf()
     nodes = workflow._get_all_nodes()
@@ -883,6 +934,12 @@ def test_pet_only_segmentation_never_runs_subject_estimation(pet_only_config, se
     )
     assert not any('segmentation_wf' in name for name in workflow.list_node_names())
     assert config.workflow.spaces.get_spaces() == ['MNI152NLin2009cAsym']
+    methods = workflow.visit_desc()
+    assert segmentation in methods
+    citations = set(re.findall(r'@([^;\]\s]+)', methods))
+    bibliography = data.load.readable('boilerplate.bib').read_text()
+    assert citations
+    assert citations <= set(re.findall(r'^@\w+\{([^,]+),', bibliography, re.MULTILINE))
 
 
 @pytest.mark.parametrize(

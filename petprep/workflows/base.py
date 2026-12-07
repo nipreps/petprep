@@ -46,24 +46,14 @@ from ..interfaces.reports import AboutSummary, SubjectSummary
 
 def _build_segmentation_boilerplate(seg: str) -> str:
     """Compose segmentation boilerplate text for the selected workflow."""
-    from ..utils.atlas import load_atlas_config
+    from ..utils.atlas import atlas_citation, load_atlas_config
 
-    atlas_config = load_atlas_config()
-    atlas_citations = {
-        'MASSP20': ' [@massp20].',
-        'HOCPA': ' [@hocpa].',
-        'Buckner20117Networks': ' [@buckner2011].',
-        'Buckner201117Networks': ' [@buckner2011].',
-        'Diedrichsen2009': ' [@diedrichsen2009; @diedrichsen2011].',
-    }
-
-    if seg in atlas_config:
-        citation = atlas_citations.get(
-            seg, ' [@schaefer2018].' if seg.startswith('Schaefer2018') else '.'
-        )
+    if seg in load_atlas_config():
+        citation = atlas_citation(seg)
         return (
             f'A brain mask was computed and the structural image was segmented with the '
-            f'``{seg}`` atlas, which was warped into anatomical space{citation}'
+            f'``{seg}`` atlas, which was warped into anatomical space'
+            f'{" " + citation if citation else ""}.'
         )
 
     return (

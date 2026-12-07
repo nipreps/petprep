@@ -47,7 +47,49 @@ def registration_parameters(sloppy=False):
     }
 
 
-def init_pet_template_reg_wf(*, omp_nthreads=1, sloppy=False, name='pet_template_reg_wf'):
+def registration_description(template=None, specification=None, *, reused=False, sloppy=False):
+    """Describe direct PET registration to the selected TemplateFlow target."""
+    target = 'the standard T1-weighted template'
+    citations = ['@templateflow']
+    if template:
+        spec = specification or {}
+        resolution = spec.get('res', 1)
+        cohort = f'cohort {spec["cohort"]}, ' if 'cohort' in spec else ''
+        grid = (
+            'res-1, with output at native PET voxel size'
+            if resolution == 'native'
+            else f'res-{resolution}'
+        )
+        target = f'the {template} T1-weighted template ({cohort}{grid})'
+        if template in ('MNI152Lin', 'MNI152NLin6Asym', 'MNI152NLin2009cAsym'):
+            citations.append(f'@{template.lower()}')
+    target += f' [{"; ".join(citations)}]'
+    method = 'ANTs rigid, affine, and symmetric diffeomorphic (SyN) registration [@ants]'
+    if reused:
+        return (
+            f'For direct PET registration to {target}, the transforms and warped PET reference '
+            f'were reused from matching derivatives. Their provenance specified {method} '
+            'with mutual information.'
+        )
+    text = (
+        f'The PET reference was registered directly to {target} using {method} with '
+        "mutual information. Following Granville Matheson's CATNIP strategy, registration was "
+        'initialized from image headers, centers of mass, and, when identifiable, principal axes. '
+        'The candidate with the highest mutual information within the template brain mask '
+        'was selected. Rigid and affine registration used the full image. The SyN metric '
+        f'was restricted to the template brain mask dilated by {REGISTRATION_MASK_DILATION_MM:g} '
+        'mm. SyN used a total-field smoothing variance of 0.5 in voxel units. Optimization '
+        'used shrink factors of 8, 4, and 2 with image smoothing of 3, 2, and 1 mm, '
+        'respectively. The deformation field was represented on the full template grid.'
+    )
+    if sloppy:
+        text += ' Each registration stage used the reduced iteration schedule (20, 10, 5, 0).'
+    return text
+
+
+def init_pet_template_reg_wf(
+    *, omp_nthreads=1, sloppy=False, name='pet_template_reg_wf', template=None, specification=None
+):
     """Estimate one forward/inverse nonlinear pair from a PET reference to a template.
 
     The recipe follows CATNIP's MI rigid/affine/SyN strategy, with more
@@ -59,19 +101,7 @@ def init_pet_template_reg_wf(*, omp_nthreads=1, sloppy=False, name='pet_template
     draft workflow, and affine plausibility gates are not yet implemented.
     """
     workflow = Workflow(name=name)
-    workflow.__desc__ = (
-        'The PET reference was normalized directly to a standard template using '
-        'ANTs rigid, affine, and SyN registration with mutual information. '
-        'Following CATNIP, header, center-of-mass, and, when determined, '
-        'principal-axis initializations were compared on the template brain mask. '
-        'The SyN metric was restricted to the template brain mask dilated by '
-        f'{REGISTRATION_MASK_DILATION_MM:g} mm in physical space; rigid and affine '
-        'stages were unmasked. '
-        'SyN used a total-field smoothing variance of 0.5 in voxel units, '
-        'optimization at shrink factors 8, 4, and 2 with image smoothing of '
-        '3, 2, and 1 mm, and a final zero-iteration level on the fixed image grid. '
-        'This PET-only normalization implementation is experimental.'
-    )
+    workflow.__desc__ = registration_description(template, specification, sloppy=sloppy)
     inputnode = pe.Node(
         niu.IdentityInterface(fields=['petref', 'template', 'template_mask']), name='inputnode'
     )

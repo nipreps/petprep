@@ -34,6 +34,16 @@ configuration. It illustrates the interface, not a validated registration
 recipe for every tracer. Required template and atlas files must be accessible
 through TemplateFlow, including its local cache for offline processing.
 
+PETPrep writes the methods text to ``logs/CITATION.md`` in the output
+directory. This file describes motion handling, the PET registration reference,
+normalization to each requested template, and regional measurements with the
+selected segmentation. When a reference mask is requested, it also describes
+the preset or custom labels used to construct the mask and extract the
+reference time-activity curve.
+PETPrep cites TemplateFlow and the publications associated with the selected
+atlas. A community or local TemplateFlow atlas without a publication listed in
+PETPrep is identified by its atlas name and cited through TemplateFlow.
+
 Motion, reference, and normalization
 -----------------------------------
 

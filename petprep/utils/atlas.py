@@ -37,6 +37,25 @@ TEMPLATEFLOW_SEGMENTATIONS = {
 }
 
 
+def atlas_citation(segmentation: str) -> str:
+    """Return a Pandoc citation for a published atlas or segmentation."""
+    if segmentation.startswith('Schaefer2018'):
+        return '[@schaefer2018]'
+    return {
+        'MASSP20': '[@massp20]',
+        'HOCPA': '[@hocpa]',
+        'Buckner20117Networks': '[@buckner2011]',
+        'Buckner201117Networks': '[@buckner2011]',
+        'Diedrichsen2009': '[@diedrichsen2009; @diedrichsen2011]',
+        'gtm': '[@greve2016gtm]',
+        'brainstem': '[@iglesias2015brainstem]',
+        'thalamicNuclei': '[@iglesias2018thalamus]',
+        'hippocampusAmygdala': '[@iglesias2015hippocampus; @saygin2017amygdala]',
+        'aparcaseg': '[@desikan2006; @fischl2002]',
+        'wmparc': '[@desikan2006; @fischl2002]',
+    }.get(TEMPLATEFLOW_SEGMENTATIONS.get(segmentation, segmentation), '')
+
+
 def segmentation_choices() -> list[str]:
     """The common --seg vocabulary, independent of the processing mode."""
     return [*SUBJECT_SEGMENTATIONS, 'wmparc', *sorted(load_atlas_config())]

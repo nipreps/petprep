@@ -42,9 +42,16 @@ from ...utils.pet_only_reuse import (
 )
 from ...utils.reference_mask import mask_to_stats, reference_mask_segmentation_name
 from .apply import init_pet_volumetric_resample_wf
-from .hmc import init_pet_hmc_wf, plan_hmc_resource_policy
-from .normalization import init_pet_template_reg_wf
+from .hmc import get_start_frame, init_pet_hmc_wf, plan_hmc_resource_policy
+from .normalization import init_pet_template_reg_wf, registration_description
 from .outputs import init_ds_hmc_wf, init_ds_petref_wf
+from .pet_only_methods import (
+    atlas_description,
+    motion_description,
+    reference_description,
+    reference_region_description,
+    resampling_description,
+)
 from .ref_tacs import resample_mask_to_pet
 from .tacs import init_pet_tacs_wf
 
@@ -109,6 +116,7 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
         name='outputnode',
     )
     if motion_xfm:
+        workflow.__desc__ = motion_description(nvols, enabled=motion_enabled, reused=True) + '\n\n'
         config.loggers.workflow.info(
             'PET Stage 1: Found head motion correction transforms and petref - skipping Stage 1'
         )
@@ -131,18 +139,32 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
                 'planned_memory_gb': mem_gb['filesize'],
                 'fixed_frame': config.workflow.hmc_fix_frame,
                 'subsample_threshold': None,
+                'start_frame': get_start_frame(
+                    metadata.get('FrameDuration'),
+                    config.workflow.hmc_start_time,
+                    metadata.get('FrameTimesStart'),
+                ),
             }
+        hmc_settings = {
+            'fwhm': config.workflow.hmc_fwhm,
+            'initial_frame': config.workflow.hmc_init_frame,
+            'fixed_frame': policy['fixed_frame'],
+            'subsample_threshold': policy['subsample_threshold'],
+            'memory_policy': config.workflow.hmc_memory_policy,
+        }
         hmc = init_pet_hmc_wf(
             mem_gb=max(mem_gb['filesize'], policy['planned_memory_gb']),
             omp_nthreads=threads,
-            fwhm=config.workflow.hmc_fwhm,
             start_time=config.workflow.hmc_start_time,
             frame_durations=metadata.get('FrameDuration'),
             frame_start_times=metadata.get('FrameTimesStart'),
-            initial_frame=config.workflow.hmc_init_frame,
-            fixed_frame=policy['fixed_frame'],
-            subsample_threshold=policy['subsample_threshold'],
-            memory_policy=config.workflow.hmc_memory_policy,
+            **hmc_settings,
+        )
+        hmc.__desc__ = (
+            motion_description(
+                nvols, enabled=True, first_frame=policy['start_frame'], **hmc_settings
+            )
+            + '\n\n'
         )
         ds_hmc = init_ds_hmc_wf(
             bids_root=config.execution.bids_dir, output_dir=config.execution.petprep_dir
@@ -165,6 +187,7 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
         )
     else:
         config.loggers.workflow.info('PET Stage 1: Using identity motion transforms')
+        workflow.__desc__ = motion_description(nvols, enabled=False) + '\n\n'
         identity = _function(identity_motion, ['pet_file'], ['transforms'], 'identity_motion')
         reference = _function(
             prepare_reference,
@@ -196,7 +219,16 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
 def init_pet_only_reference_wf(*, pet_file, metadata, cached=None, name='pet_reference_wf'):
     """Stage 2: construct the requested reference independently of motion fitting."""
     workflow = Workflow(name=name)
-    _, mem_gb = estimate_pet_mem_usage(pet_file)
+    nvols, mem_gb = estimate_pet_mem_usage(pet_file)
+    workflow.__desc__ = (
+        reference_description(
+            config.workflow.petref,
+            nvols,
+            motion_enabled=nvols > 1 and not config.workflow.hmc_off,
+            reused=bool(cached),
+        )
+        + '\n\n'
+    )
     inputnode = pe.Node(
         niu.IdentityInterface(fields=['pet_file', 'motion_reference', 'motion_xfm']),
         name='inputnode',
@@ -341,11 +373,6 @@ def init_pet_only_refmask_wf(*, pet_file, reference, metadata, name='pet_refmask
     space = template + (f'+{spec["cohort"]}' if 'cohort' in spec else '')
     region = config.workflow.ref_mask_name
     seg = config.workflow.seg
-    workflow.__desc__ = (
-        f'The {region} reference mask was generated on the {seg} atlas grid and sampled '
-        'on the normalized PET grid with nearest-neighbor interpolation. Mean activity '
-        'was extracted for each frame with complete coverage of the reference mask.'
-    )
     preset_seg = reference_mask_segmentation_name(seg)
     config_path = load_data('reference_mask/config.json')
     extract = pe.Node(
@@ -360,6 +387,12 @@ def init_pet_only_refmask_wf(*, pet_file, reference, metadata, name='pet_refmask
         definition = {'refmask_indices': indices}
     else:
         definition = json.loads(config_path.read_text())[preset_seg][region]
+    workflow.__desc__ = (
+        reference_region_description(
+            seg, region, definition, custom=config.workflow.ref_mask_index is not None
+        )
+        + '\n\n'
+    )
 
     sidecars = _function(
         _refmask_metadata,
@@ -499,6 +532,9 @@ def init_pet_only_target_wf(
                 'warped_petref': registration_cache['warped'],
             },
         )
+        registration.__desc__ = registration_description(
+            template, spec, reused=True, sloppy=config.execution.sloppy
+        )
     else:
         config.loggers.workflow.info(
             'PET Stage 3: Adding PET-to-template registration for %s (res-%s)', space, resolution
@@ -506,6 +542,8 @@ def init_pet_only_target_wf(
         registration = init_pet_template_reg_wf(
             omp_nthreads=threads,
             sloppy=config.execution.sloppy,
+            template=template,
+            specification=spec,
         )
 
     # Stage 4 applies the composed motion and normalization transforms once.
@@ -589,6 +627,16 @@ def init_pet_only_target_wf(
     metadata_file = _function(write_metadata, ['metadata'], ['out_file'], 'metadata')
     metadata_file.inputs.metadata = metadata
     tacs = init_pet_tacs_wf(resample_to_segmentation=False)
+    # Cached stages are independent in the graph. Keep their methods in processing order.
+    workflow.__desc__ = '\n\n'.join(
+        (
+            registration.__desc__,
+            resampling_description(reused=bool(resampling_cache)),
+            atlas_description(config.workflow.seg),
+            '',
+        )
+    )
+    registration.__desc__ = None  # Already included in this target's methods.
 
     if config.workflow.ref_mask_name:
         config.loggers.workflow.info(
@@ -913,10 +961,9 @@ def init_pet_only_subject_wf(*, subject_id, session_id=None):
     ses = _stringify_sessions(session_id)
     workflow = Workflow(name=f'sub_{subject_id}' + (f'_ses_{ses}' if ses else '') + '_wf')
     workflow.__desc__ = (
-        f'PET-only processing was performed with PETPrep {config.environment.version}. '
-        'Subject anatomical processing was omitted. Regional TACs were extracted '
-        'from normalized PET using template-space labels. Reported atlas volumes '
-        'describe template regions, not individual anatomy.'
+        f'PET acquisitions were preprocessed with PETPrep {config.environment.version} '
+        '[@petprep] using the experimental PET-only workflow. The template T1-weighted '
+        'image provided the anatomical reference.\n\n'
     )
     for pet_file in files:
         pet_cache = collect_pet_only_derivatives(pet_file, config.execution.derivatives)
