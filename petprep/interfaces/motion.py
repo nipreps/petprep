@@ -234,32 +234,24 @@ class MotionPlot(SimpleInterface):
                 orig_png = Path(tmpdir) / f'orig_{idx:04d}.png'
                 corr_png = Path(tmpdir) / f'corr_{idx:04d}.png'
 
-                orig_frame = self._crop_img(
-                    image.index_img(self.inputs.original_pet, idx), crop_slices
-                )
-                corr_frame = self._crop_img(
-                    image.index_img(self.inputs.corrected_pet, idx), crop_slices
-                )
-                plot_epi(
-                    orig_frame,
-                    colorbar=True,
-                    display_mode='ortho',
-                    title=f'Before motion correction | Frame {idx + 1}',
-                    cut_coords=cut_coords_orig,
-                    vmin=vmin,
-                    vmax=vmax,
-                    output_file=str(orig_png),
-                )
-                plot_epi(
-                    corr_frame,
-                    colorbar=True,
-                    display_mode='ortho',
-                    title=f'After motion correction | Frame {idx + 1}',
-                    cut_coords=cut_coords_corr,
-                    vmin=vmin,
-                    vmax=vmax,
-                    output_file=str(corr_png),
-                )
+                for series, coords, label, png in (
+                    (self.inputs.original_pet, cut_coords_orig, 'Before', orig_png),
+                    (self.inputs.corrected_pet, cut_coords_corr, 'After', corr_png),
+                ):
+                    frame = self._crop_img(image.index_img(series, idx), crop_slices)
+                    display = plot_epi(
+                        frame,
+                        colorbar=True,
+                        display_mode='ortho',
+                        title=f'{label} motion correction | Frame {idx + 1}',
+                        cut_coords=coords,
+                        vmin=vmin,
+                        vmax=vmax,
+                    )
+                    try:
+                        display.savefig(str(png))
+                    finally:
+                        display.close()
 
                 orig_arr = np.asarray(imageio.imread(orig_png))
                 corr_arr = np.asarray(imageio.imread(corr_png))
