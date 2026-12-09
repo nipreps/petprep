@@ -18,6 +18,7 @@ from ...interfaces.reference_mask import ExtractRefRegion
 from ...interfaces.reports import (
     AboutSummary,
     AtlasROIsReport,
+    PETOnlySummary,
     PETReferenceMaskReport,
     SubjectSummary,
 )
@@ -926,6 +927,21 @@ def init_pet_only_wf(*, pet_file, precomputed=None):
 
     workflow = Workflow(name=_get_wf_name(pet_file, 'petonly'))
     metadata = config.execution.layout.get_metadata(pet_file)
+    summary = pe.Node(
+        PETOnlySummary(
+            source_file=pet_file,
+            metadata=metadata,
+            template_spaces=config.workflow.spaces.get_spaces(),
+            petref_strategy=config.workflow.petref,
+        ),
+        name='summary',
+        mem_gb=config.DEFAULT_MEMORY_MIN_GB,
+        run_without_submitting=True,
+    )
+    ds_summary = _sink(pet_file, 'ds_report_summary', desc='summary', suffix='pet')
+    ds_summary.inputs.datatype = 'figures'
+    workflow.connect(summary, 'out_report', ds_summary, 'in_file')
+
     reference_cache = find_reference(
         pet_file,
         metadata,
@@ -1014,8 +1030,14 @@ def init_pet_only_subject_wf(*, subject_id, session_id=None):
     about = pe.Node(
         AboutSummary(version=config.environment.version, command=' '.join(sys.argv)), name='about'
     )
-    for node, desc in ((summary, 'summary'), (about, 'about')):
-        sink = _sink(files[0], f'ds_{desc}', suffix='pet', desc=desc)
-        sink.inputs.datatype = 'figures'
-        workflow.connect(node, 'out_report', sink, 'in_file')
+    subject_sink = _sink(files[0], 'ds_summary', suffix='pet', desc='subjectsummary')
+    subject_sink.inputs.datatype = 'figures'
+    dismiss = ['task', 'acquisition', 'ceagent', 'tracer', 'reconstruction', 'run']
+    if not ses:
+        dismiss.append('session')
+    subject_sink.inputs.dismiss_entities = dismiss
+    about_sink = _sink(files[0], 'ds_about', suffix='pet', desc='about')
+    about_sink.inputs.datatype = 'figures'
+    workflow.connect(summary, 'out_report', subject_sink, 'in_file')
+    workflow.connect(about, 'out_report', about_sink, 'in_file')
     return workflow

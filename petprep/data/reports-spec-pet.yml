@@ -2,9 +2,12 @@ package: petprep
 title: PET report for participant '{subject}', session '{session}' - PETPrep
 sections:
 - name: PET
-  ordering: session
+  ordering: session,task,acquisition,ceagent,reconstruction,direction,run
   reportlets:
   - bids: {datatype: figures, desc: summary, suffix: pet}
+    caption: Summary of PET data acquisition parameters and processing workflow overview, including details such as injected dose, radiotracer used, and scan duration.
+    static: true
+    subtitle: PET Acquisition and Workflow Summary
   - bids: {datatype: figures, desc: validation, suffix: pet}
   - bids: {datatype: figures, desc: hmc, suffix: pet}
     caption: >

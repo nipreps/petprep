@@ -28,6 +28,8 @@ import os
 import re
 import time
 from collections import Counter
+from html import escape
+from pathlib import Path
 from uuid import uuid4
 
 import nibabel as nb
@@ -240,7 +242,7 @@ SUBJECT_TEMPLATE = """\
 
 PET_TEMPLATE = """\
 \t\t<details open>
-\t\t<summary>Summary</summary>
+\t\t<summary>{title}</summary>
 \t\t<ul class="elem-desc">
 \t\t\t<li>Original orientation: {ornt}</li>
 \t\t\t<li>Registration: {registration}</li>
@@ -248,8 +250,8 @@ PET_TEMPLATE = """\
 \t\t\t<li>Reference image: {reference}</li>
 \t\t\t<li>Time zero: {time_zero}</li>
 \t\t\t<li>Radiotracer: {radiotracer}</li>
-\t\t\t<li>Injected dose: {dose} {dose_units}</li>
-\t\t\t<li>Scan duration: {duration} minutes</li>
+\t\t\t<li>Injected dose: {dose}</li>
+\t\t\t<li>Scan duration: {duration}</li>
 \t\t\t<li>Number of frames: {n_frames}</li>
 \t\t\t<li>Frame start times (seconds): {frame_start_times}</li>
 \t\t\t<li>Frame durations (seconds): {frame_durations}</li>
@@ -495,60 +497,82 @@ class PETSummary(SummaryInterface):
         if self.inputs.hmc_disabled:
             petref_strategy += ' (head motion correction disabled)'
 
-        meta = self.inputs.metadata or {}
-        time_zero = meta.get('TimeZero', None)
-        radiotracer = meta.get('TracerName')
-        tracer_radionuclide = meta.get('TracerRadionuclide')
-        if radiotracer and tracer_radionuclide:
-            tracer_desc = f'{tracer_radionuclide}{radiotracer}'
-        else:
-            tracer_desc = 'n/a'
-        dose = meta.get('InjectedRadioactivity')
-        dose_units = meta.get('InjectedRadioactivityUnits', '')
-        frame_times = meta.get('FrameTimesStart')
-        frame_durations = meta.get('FrameDuration')
-        n_frames = None
-        duration = None
-        if isinstance(frame_times, list):
-            n_frames = len(frame_times)
-            if isinstance(frame_durations, list):
-                duration = frame_times[-1] + frame_durations[-1]
-            elif frame_durations is not None:
-                duration = frame_times[-1] + frame_durations
-        elif isinstance(frame_durations, list):
-            n_frames = len(frame_durations)
-            duration = sum(frame_durations)
-        elif frame_durations is not None:
-            duration = frame_durations
-
-        if duration is not None:
-            duration = duration / 60.0  # Convert to minutes
-            duration = f'{duration:.1f}'
-        else:
-            duration = 'n/a'
-
-        dose_str = f'{dose}' if dose is not None else 'n/a'
-
         return PET_TEMPLATE.format(
+            title='Summary',
             registration=reg,
             anat_reference=anat_reference,
             reference=petref_strategy,
             ornt=self.inputs.orientation,
-            # Use the metadata dictionary to fill in the details
-            time_zero=time_zero,
-            radiotracer=tracer_desc,
-            dose=dose_str,
-            dose_units=dose_units,
-            duration=duration,
-            n_frames=n_frames,
-            frame_start_times=frame_times,
-            frame_durations=frame_durations,
+            **_pet_acquisition_metadata(self.inputs.metadata),
         )
 
 
 # Backward compatibility alias
 FunctionalSummaryInputSpec = PETSummaryInputSpec
 FunctionalSummary = PETSummary
+
+
+def _pet_acquisition_metadata(metadata, *, n_frames=None):
+    """Format the BIDS acquisition fields shared by both PET reports."""
+    meta = metadata or {}
+    starts = meta.get('FrameTimesStart')
+    durations = meta.get('FrameDuration')
+    duration = None
+    if isinstance(starts, list) and starts:
+        n_frames = len(starts)
+        if isinstance(durations, list) and durations:
+            duration = starts[-1] + durations[-1]
+        elif isinstance(durations, (int, float)):
+            duration = starts[-1] + durations
+    elif isinstance(durations, list) and durations:
+        n_frames = len(durations)
+        duration = sum(durations)
+    elif isinstance(durations, (int, float)):
+        duration = durations
+
+    tracer = meta.get('TracerName')
+    radionuclide = meta.get('TracerRadionuclide')
+    dose = meta.get('InjectedRadioactivity')
+    dose_units = meta.get('InjectedRadioactivityUnits')
+    fields = {
+        'radiotracer': f'{radionuclide}{tracer}' if tracer and radionuclide else None,
+        'dose': f'{dose} {dose_units}' if dose is not None and dose_units else dose,
+        'time_zero': meta.get('TimeZero'),
+        'duration': f'{duration / 60:.1f} minutes' if duration is not None else None,
+        'n_frames': n_frames,
+        'frame_start_times': starts,
+        'frame_durations': durations,
+    }
+    return {
+        key: escape(str(value)) if value is not None else 'n/a' for key, value in fields.items()
+    }
+
+
+class PETOnlySummaryInputSpec(TraitedSpec):
+    source_file = File(exists=True, mandatory=True, desc='Original PET acquisition')
+    metadata = traits.Dict(desc='PET metadata dictionary')
+    template_spaces = traits.List(Str, mandatory=True, desc='TemplateFlow reference spaces')
+    petref_strategy = Str(mandatory=True, desc='Selected PET reference strategy')
+
+
+class PETOnlySummary(SummaryInterface):
+    """Describe one PET acquisition and its template-space preprocessing."""
+
+    input_spec = PETOnlySummaryInputSpec
+
+    def _generate_segment(self):
+        image = nb.load(self.inputs.source_file)
+        spaces = ', '.join(escape(space) for space in self.inputs.template_spaces)
+        return PET_TEMPLATE.format(
+            title=escape(Path(self.inputs.source_file).name),
+            ornt=''.join(nb.aff2axcodes(image.affine)),
+            registration='Direct PET-to-template normalization with ANTs',
+            anat_reference=f'TemplateFlow T1w ({spaces})',
+            reference=f'<code>desc-{escape(self.inputs.petref_strategy)}_petref</code>',
+            **_pet_acquisition_metadata(
+                self.inputs.metadata, n_frames=image.shape[3] if image.ndim == 4 else 1
+            ),
+        )
 
 
 class AboutSummaryInputSpec(BaseInterfaceInputSpec):

@@ -139,6 +139,21 @@ def test_functional_summary_with_metadata(registration):
     assert 'Number of frames: 2' in segment
 
 
+def test_pet_only_summary_without_timing(minimal_bids):
+    from ..reports import PETOnlySummary
+
+    summary = PETOnlySummary(
+        source_file=str(minimal_bids / 'sub-01/pet/sub-01_pet.nii.gz'),
+        metadata={},
+        template_spaces=['MNI152NLin6Asym'],
+        petref_strategy='twa',
+    )._generate_segment()
+
+    assert 'Number of frames: 1</li>' in summary
+    assert 'Scan duration: n/a</li>' in summary
+    assert 'Injected dose: n/a</li>' in summary
+
+
 @pytest.mark.parametrize('winner, expected', [('ants', 'ANTs'), ('freesurfer', 'FreeSurfer')])
 def test_functional_summary_auto_select(winner, expected):
     from ..reports import PETSummary

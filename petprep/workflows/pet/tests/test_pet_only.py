@@ -302,6 +302,94 @@ def test_pet_only_motion_report(pet_only_config, tmp_path):
         assert re.search(rf'<object\b[^>]*\bdata="[^"]*/{re.escape(figure.name)}"', html)
 
 
+def test_pet_only_acquisition_summaries(pet_only_config, tmp_path, monkeypatch):
+    """Keep the subject overview and each run's inherited PET metadata in the reports."""
+    from bids import BIDSLayout
+
+    from petprep import data
+    from petprep.reports.core import run_reports
+    from petprep.workflows.pet.pet_only import init_pet_only_subject_wf
+
+    (pet_only_config / 'pet.json').write_text(
+        json.dumps({'InjectedRadioactivityUnits': 'MBq', 'TracerRadionuclide': '[18F]'})
+    )
+    scans = [
+        ('01', 1, 'FDG', 125, '08:00:00', [0, 30], [30, 60]),
+        ('01', 2, 'FET', 140, '09:00:00', [0, 90], [60, 120]),
+        ('02', 1, None, None, '10:00:00', [0], [240]),
+    ]
+    for session, run, tracer, dose, time_zero, starts, durations in scans:
+        directory = pet_only_config / 'sub-02' / f'ses-{session}' / 'pet'
+        directory.mkdir(parents=True, exist_ok=True)
+        stem = f'sub-02_ses-{session}_run-{run}_pet'
+        image = np.ones((8, 8, 8, len(durations)), dtype='float32')
+        nb.Nifti1Image(image, np.diag([-1, -1, 1, 1])).to_filename(directory / f'{stem}.nii.gz')
+        metadata = {
+            'TimeZero': time_zero,
+            'FrameTimesStart': starts,
+            'FrameDuration': durations,
+        }
+        if tracer:
+            metadata.update(TracerName=tracer, InjectedRadioactivity=dose)
+        (directory / f'{stem}.json').write_text(json.dumps(metadata))
+
+    monkeypatch.setattr(config.execution, 'layout', BIDSLayout(pet_only_config, validate=False))
+    config.workflow.spaces.add(('MNI152NLin2009cAsym', {'res': '1'}))
+    workflow = init_pet_only_subject_wf(subject_id='02')
+    for session, run, *_ in scans:
+        acquisition = workflow.get_node(f'petonly_ses_{session}_run_{run}_wf')
+        # Render the summaries independently of motion fitting and normalization.
+        acquisition.remove_nodes(
+            [
+                acquisition.get_node(name)
+                for name in ('pet_prepare_wf', 'target_0_wf', 'target_1_wf')
+            ]
+        )
+    workflow.base_dir = str(tmp_path / 'work')
+    workflow.run(plugin='Linear')
+
+    output = config.execution.petprep_dir
+    figures = output / 'sub-02' / 'figures'
+    assert len(list(figures.glob('*_desc-summary_pet.html'))) == len(scans)
+    for session, run, tracer, dose, time_zero, starts, durations in scans:
+        stem = f'sub-02_ses-{session}_run-{run}'
+        summary = (figures / f'{stem}_desc-summary_pet.html').read_text()
+        assert f'{stem}_pet.nii.gz' in summary
+        assert f'Time zero: {time_zero}' in summary
+        expected_tracer = f'[18F]{tracer}' if tracer else 'n/a'
+        expected_dose = f'{dose} MBq' if dose is not None else 'n/a'
+        assert f'Radiotracer: {expected_tracer}' in summary
+        assert re.search(rf'<li>Injected dose: {re.escape(expected_dose)}\s*</li>', summary)
+        assert f'Scan duration: {(starts[-1] + durations[-1]) / 60:.1f} minutes' in summary
+        assert f'Number of frames: {len(durations)}' in summary
+        assert f'Frame start times (seconds): {starts}' in summary
+        assert f'Frame durations (seconds): {durations}' in summary
+        assert 'Original orientation: LPS' in summary
+        assert 'Direct PET-to-template' in summary
+        assert 'MNI152NLin2009cAsym' in summary
+
+    for spec, entities in (
+        ('reports-spec.yml', {'subject': '02'}),
+        ('reports-spec-pet.yml', {'subject': '02', 'session': '01'}),
+    ):
+        report_name = f'{Path(spec).stem}.html'
+        error = run_reports(
+            output,
+            '02',
+            'test',
+            bootstrap_file=data.load(spec),
+            out_filename=report_name,
+            **entities,
+        )
+        assert error is None
+        html = (output / report_name).read_text()
+        assert html.count('Injected dose: 125 MBq') == html.count('Injected dose: 140 MBq') == 1
+        if 'session' in entities:
+            assert '10:00:00' not in html
+        else:
+            assert html.count('PET series: 3') == html.count('Time zero: 10:00:00') == 1
+
+
 def test_motion_outputs_can_be_rediscovered(pet_only_config, tmp_path, monkeypatch):
     """Reuse a freshly fitted reference only with the HMC pair that produced it."""
     from petprep.utils.pet_only import collect_pet_only_derivatives

@@ -67,6 +67,11 @@ The registration reference is then built from motion-corrected PET. For static
 3D or singleton 4D input, no HMC estimation is needed: identity motion transforms
 and a 3D reference are used.
 
+In participant and session reports, **PET Acquisition and Workflow Summary**
+shows each acquisition's radiotracer, injected dose and units, time zero, and
+scan duration when available from the BIDS metadata. Frame timing is shown as
+the number of frames, their start times, and their durations in seconds.
+
 For each dynamic acquisition processed with motion correction, the PET section
 of the HTML report includes a **Motion correction** figure. Hover over the
 figure to compare the original and motion-corrected frames side by side in
