@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from bids.layout import BIDSLayout
+from lxml import html
 
 from petprep.reports import core
 from petprep.reports.core import generate_reports
@@ -44,6 +45,50 @@ def test_pet_normalization_report_ignores_sidecar(tmp_path, bootstrap_file):
     assert 'PET to template normalization' in report
     assert 'registration-sidecar' not in report
     assert sidecar.read_text() == metadata
+
+
+@pytest.mark.parametrize(
+    ('bootstrap_file', 'filters'),
+    [
+        ('reports-spec.yml', {'subject': '01'}),
+        ('reports-spec-pet.yml', {'subject': '01', 'session': '01'}),
+    ],
+)
+def test_pet_only_figure_resolutions(tmp_path, bootstrap_file, filters):
+    """Render native and numbered PET atlas and reference-mask figures together."""
+    figures = tmp_path / 'sub-01' / 'figures'
+    figures.mkdir(parents=True)
+    space = 'MNI152NLin2009cAsym'
+    expected = []
+    for entity in ['', '_res-2']:
+        for suffix in ['desc-templateatlas', 'label-cerebellum_desc-templateref']:
+            filename = f'sub-01_ses-01_space-{space}{entity}_{suffix}_seg-gtm_pet.svg'
+            (figures / filename).write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+            expected.append(filename)
+
+    report_file = tmp_path / 'test-report.html'
+    error = core.run_reports(
+        tmp_path,
+        '01',
+        'test',
+        bootstrap_file=data.load(bootstrap_file),
+        out_filename=report_file.name,
+        **filters,
+    )
+    assert error is None
+
+    report = html.fromstring(report_file.read_bytes())
+    objects = report.xpath('//object[@type="image/svg+xml"]')
+    assert sorted(Path(obj.get('data')).name for obj in objects) == sorted(expected)
+    for obj in objects:
+        filename = Path(obj.get('data')).name
+        caption = obj.xpath('string(../preceding-sibling::p[1])')
+        assert space in caption
+        if 'templateref' in filename:
+            assert 'cerebellum' in caption
+        link = obj.xpath('../following-sibling::small[1]/a')[0]
+        assert link.get('href') == obj.get('data')
+        assert Path(link.text).name == filename
 
 
 # Test with and without sessions' aggregation
