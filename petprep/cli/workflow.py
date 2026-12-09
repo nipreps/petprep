@@ -41,6 +41,7 @@ def build_workflow(config_file, retval):
 
     from petprep.reports.core import generate_reports
     from petprep.utils.bids import check_pipeline_version
+    from petprep.utils.output_mode import OutputModeError
 
     from .. import config, data
     from ..utils.misc import check_deps
@@ -126,7 +127,11 @@ def build_workflow(config_file, retval):
 
     build_log.log(25, f'\n{" " * 11}* '.join(init_msg))
 
-    retval['workflow'] = init_petprep_wf()
+    try:
+        retval['workflow'] = init_petprep_wf()
+    except OutputModeError as exc:
+        build_log.critical('%s', exc)
+        return retval
 
     # A PET-only run may still need FreeSurfer to estimate head motion.
     needs_freesurfer = not config.workflow.pet_only or any(

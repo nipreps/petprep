@@ -111,10 +111,19 @@ def template_resources(template, specification):
     return resources
 
 
-def _templateflow_file(resource, *, fallback_template=None):
-    """Find a resource and record the exact query and file that supplied it."""
+def file_sha256(path):
+    """Hash a derivative or template resource without loading it into memory."""
     import hashlib
 
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _templateflow_file(resource, *, fallback_template=None):
+    """Find a resource and record the exact query and file that supplied it."""
     from petprep.utils.atlas import TemplateFlowResourceNotFound, _resolve_resource
 
     if fallback_template:
@@ -126,15 +135,11 @@ def _templateflow_file(resource, *, fallback_template=None):
     else:
         path = _resolve_resource(resource['template'], resource)
 
-    digest = hashlib.sha256()
-    with open(path, 'rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
     return path, {
         'Source': 'TemplateFlow',
         'Query': {**resource['query'], 'template': resource['template']},
         'Filename': Path(path).name,
-        'SHA256': digest.hexdigest(),
+        'SHA256': file_sha256(path),
     }
 
 

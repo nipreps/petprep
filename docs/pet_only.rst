@@ -34,6 +34,15 @@ configuration. It illustrates the interface, not a validated registration
 recipe for every tracer. Required template and atlas files must be accessible
 through TemplateFlow, including its local cache for offline processing.
 
+Use separate output directories for PET-only and anatomical processing of the
+same dataset. Both workflows use the same BIDS filename for normalized PET at
+a given space and resolution. PETPrep checks the output directory before
+building the workflow. For older directories it uses run logs and derivative
+metadata to identify the mode. If the directory contains mixed outputs or its
+mode cannot be identified, choose a fresh output directory. To reuse an
+anatomical run's motion estimates, pass its directory as a ``--derivatives``
+input and write the PET-only results to the new directory.
+
 PETPrep writes the methods text to ``logs/CITATION.md`` in the output
 directory. This file describes motion handling, the PET registration reference,
 normalization to each requested template, and regional measurements with the
@@ -140,10 +149,14 @@ Stages 2–4 use derivative filenames and their ordinary JSON sidecars:
 * The native reference is labelled by ``--petref``, for example
   ``sub-001_ses-01_desc-first5min_petref.nii.gz``. PETPrep checks for this file
   for the same acquisition. Its sidecar records the reference strategy, frame
-  timing, and whether motion correction was enabled.
+  timing, and whether motion correction was enabled. For a fitted dynamic
+  series, its ``MotionFit`` field includes SHA-256 digests of the native HMC
+  reference and the framewise transforms. A reference can be reused across
+  derivative datasets when it matches the selected motion fit.
 * Transform sidecars record ``Sources``: the strategy-labelled PET reference,
   the TemplateFlow target image, and its brain mask. PETPrep checks these names,
-  the reference settings, target space/cohort/resolution, and the ANTs settings
+  the digest of the selected reference (``PETReferenceSHA256``), the reference
+  settings, target space/cohort/resolution, and the ANTs settings
   (including ``--sloppy``). ``RegistrationMask`` records the template mask source,
   physical dilation radius, and masked stages. Both transforms and the warped
   reference must exist and have matching mask settings.
@@ -151,8 +164,7 @@ Stages 2–4 use derivative filenames and their ordinary JSON sidecars:
   ``Sources`` and retain the transform's ``RegistrationSources`` and settings.
   Both images must match before resampling can be skipped.
 
-There are no separate cache manifests or content hashes for stage reuse.
-Matching uses the derivative dataset passed to ``--derivatives``, independently
+Matching uses the derivative datasets passed to ``--derivatives``, independently
 of the working directory, and is evaluated separately for each target.
 The 1 mm default writes ``res-1`` derivatives. Earlier ``res-native`` or
 ``res-2`` target derivatives do not satisfy this request; compatible native
@@ -187,9 +199,11 @@ and transforms without source provenance cannot establish a match. Their motion
 derivatives remain reusable; stages 2–4 run once to write the labelled references
 and sidecars. Native references for different strategies coexist. Transforms
 and normalized PET represent the latest settings for each acquisition and target.
-This filename-based approach assumes input images and motion derivatives are
-unchanged in place. If their contents are replaced under the same names, remove
-the affected downstream derivatives before reuse.
+Dynamic references from earlier versions that lack motion-fit provenance are
+regenerated from the selected HMC pair. A change to either member of that pair
+also invalidates dependent registration and resampling results. Transforms
+without ``PETReferenceSHA256`` require a one-time refit. If the raw PET image
+changes under the same filename, regenerate its derivatives.
 
 Template registration
 ---------------------

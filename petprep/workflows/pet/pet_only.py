@@ -230,7 +230,23 @@ def init_pet_only_reference_wf(*, pet_file, metadata, cached=None, name='pet_ref
         niu.IdentityInterface(fields=['pet_file', 'motion_reference', 'motion_xfm']),
         name='inputnode',
     )
-    outputnode = pe.Node(niu.IdentityInterface(fields=['petref']), name='outputnode')
+    outputnode = pe.Node(
+        niu.IdentityInterface(fields=['petref', 'reference_settings']), name='outputnode'
+    )
+    settings = _function(
+        reference_metadata,
+        ['metadata', 'strategy', 'hmc_off', 'motion_reference', 'motion_xfm'],
+        ['settings'],
+        'reference_settings',
+    )
+    settings.inputs.metadata = metadata
+    settings.inputs.strategy = config.workflow.petref
+    settings.inputs.hmc_off = config.workflow.hmc_off
+    workflow.add_nodes([inputnode])
+    if nvols > 1 and not config.workflow.hmc_off:
+        workflow.connect(inputnode, 'motion_reference', settings, 'motion_reference')
+        workflow.connect(inputnode, 'motion_xfm', settings, 'motion_xfm')
+    workflow.connect(settings, 'settings', outputnode, 'reference_settings')
     if cached:
         config.loggers.workflow.info(
             'PET Stage 2: Found matching %s reference derivatives - skipping Stage 2',
@@ -238,7 +254,6 @@ def init_pet_only_reference_wf(*, pet_file, metadata, cached=None, name='pet_ref
         )
         outputnode.inputs.petref = cached
         config.loggers.workflow.info('Reusing registration reference: %s', cached)
-        workflow.add_nodes([inputnode, outputnode])
         return workflow
     config.loggers.workflow.info(
         'PET Stage 2: Building the %s registration reference',
@@ -258,12 +273,10 @@ def init_pet_only_reference_wf(*, pet_file, metadata, cached=None, name='pet_ref
         desc=config.workflow.petref,
     )
     ds_ref.inputs.inputnode.source_files = [pet_file]
-    ds_ref.get_node('ds_petref').inputs.meta_dict = reference_metadata(
-        metadata, config.workflow.petref, config.workflow.hmc_off
-    )
     workflow.connect(
         [
             (inputnode, reference, [('motion_reference', 'motion_reference')]),
+            (settings, ds_ref, [('settings', 'ds_petref.meta_dict')]),
             (reference, ds_ref, [('petref', 'inputnode.petref')]),
             (ds_ref, outputnode, [('outputnode.petref', 'petref')]),
         ]
@@ -303,7 +316,7 @@ def init_pet_only_prepare_wf(
         pet_file=pet_file, metadata=metadata, cached=reference_cache
     )
     outputnode = pe.Node(
-        niu.IdentityInterface(fields=['pet_file', 'petref', 'motion_xfm']),
+        niu.IdentityInterface(fields=['pet_file', 'petref', 'motion_xfm', 'reference_settings']),
         name='outputnode',
     )
     workflow.connect(
@@ -325,7 +338,10 @@ def init_pet_only_prepare_wf(
             (
                 reference,
                 outputnode,
-                [('outputnode.petref', 'petref')],
+                [
+                    ('outputnode.petref', 'petref'),
+                    ('outputnode.reference_settings', 'reference_settings'),
+                ],
             ),
         ]
     )
@@ -497,7 +513,7 @@ def init_pet_only_target_wf(
     threads = config.nipype.omp_nthreads
     _, mem_gb = estimate_pet_mem_usage(pet_file)
     inputnode = pe.Node(
-        niu.IdentityInterface(fields=['pet_file', 'petref', 'motion_xfm']),
+        niu.IdentityInterface(fields=['pet_file', 'petref', 'motion_xfm', 'reference_settings']),
         name='inputnode',
     )
     resources = _function(
@@ -832,15 +848,16 @@ def init_pet_only_target_wf(
             ['metadata'],
             'registration_sources',
         )
-        registration_sources.inputs.reference_settings = reference_metadata(
-            metadata, config.workflow.petref, config.workflow.hmc_off
-        )
         registration_sources.inputs.space = space
         registration_sources.inputs.res = resolution
         registration_sources.inputs.sloppy = config.execution.sloppy
         workflow.connect(
             [
-                (inputnode, registration_sources, [('petref', 'petref')]),
+                (
+                    inputnode,
+                    registration_sources,
+                    [('petref', 'petref'), ('reference_settings', 'reference_settings')],
+                ),
                 (
                     resources,
                     registration_sources,
@@ -935,6 +952,7 @@ def init_pet_only_wf(*, pet_file, precomputed=None):
                         ('outputnode.pet_file', 'inputnode.pet_file'),
                         ('outputnode.petref', 'inputnode.petref'),
                         ('outputnode.motion_xfm', 'inputnode.motion_xfm'),
+                        ('outputnode.reference_settings', 'inputnode.reference_settings'),
                     ],
                 )
             ]

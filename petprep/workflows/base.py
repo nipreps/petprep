@@ -128,7 +128,9 @@ def init_petprep_wf():
     from niworkflows.interfaces.bids import BIDSFreeSurferDir
 
     from ..utils.bids import get_subject_modality_status
+    from ..utils.output_mode import ensure_output_mode
 
+    ensure_output_mode(config.execution.petprep_dir, pet_only=config.workflow.pet_only)
     ver = Version(config.environment.version)
 
     petprep_wf = Workflow(name=f'petprep_{ver.major}_{ver.minor}_wf')

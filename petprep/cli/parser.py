@@ -1122,6 +1122,14 @@ applied."""
     if opts.clean_workdir and work_dir.exists():
         from niworkflows.utils.misc import clean_directory
 
+        if (
+            config.execution.petprep_dir.exists()
+            and config.execution.petprep_dir.resolve().is_relative_to(work_dir.resolve())
+        ):
+            parser.error(
+                '--clean-workdir would clear the derivative output directory. '
+                'Choose a separate working directory.'
+            )
         build_log.info(f'Clearing previous PETPrep working directory: {work_dir}')
         if not clean_directory(work_dir):
             build_log.warning(f'Could not clear all contents of working directory: {work_dir}')

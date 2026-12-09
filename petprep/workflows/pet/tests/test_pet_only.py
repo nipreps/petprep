@@ -23,7 +23,7 @@ from petprep.workflows.base import init_petprep_wf
 from petprep.workflows.pet.normalization import init_pet_template_reg_wf
 
 
-def _write_motion_cache(directory, source, nframes=3, desc=True):
+def _write_motion_cache(directory, source, nframes=3, desc=True, translation_step=1):
     """Write the motion derivatives produced by the existing anatomical workflow."""
     import nitransforms as nt
 
@@ -38,7 +38,7 @@ def _write_motion_cache(directory, source, nframes=3, desc=True):
         f'{stem}_from-orig_to-petref_mode-image' + ('_desc-hmc' if desc else '') + '_xfm.txt'
     )
     matrices = np.tile(np.eye(4), (nframes, 1, 1))
-    matrices[:, 0, 3] = np.arange(nframes)
+    matrices[:, 0, 3] = np.arange(nframes) * translation_step
     nt.linear.LinearTransformsMapping(matrices).to_filename(transform, fmt='itk')
     return {'hmc_petref': str(reference), 'transforms': {'hmc': str(transform)}}
 
@@ -241,8 +241,9 @@ def test_cached_motion_reference_execution(pet_only_config, tmp_path, monkeypatc
 
 
 def test_motion_outputs_can_be_rediscovered(pet_only_config, tmp_path, monkeypatch):
-    """A new PET-only HMC fit persists the native pair for reuse in a later run."""
+    """Reuse a freshly fitted reference only with the HMC pair that produced it."""
     from petprep.utils.pet_only import collect_pet_only_derivatives
+    from petprep.utils.pet_only_reuse import find_reference
     from petprep.workflows.pet import pet_only
 
     pet = pet_only_config / 'sub-01/pet/sub-01_pet.nii.gz'
@@ -263,16 +264,30 @@ def test_motion_outputs_can_be_rediscovered(pet_only_config, tmp_path, monkeypat
         return hmc
 
     monkeypatch.setattr(pet_only, 'init_pet_hmc_wf', estimated_hmc)
-    workflow = pet_only.init_pet_only_hmc_wf(pet_file=str(pet), metadata={})
+    metadata = {'FrameTimesStart': [0, 60, 120], 'FrameDuration': [60, 60, 60]}
+    workflow = pet_only.init_pet_only_prepare_wf(pet_file=str(pet), metadata=metadata)
     assert '7 mm' in workflow.visit_desc()
     workflow.base_dir = str(tmp_path / 'first-work')
     workflow.run(plugin='Linear')
-    recovered = collect_pet_only_derivatives(str(pet), {'petprep': config.execution.petprep_dir})
+    roots = {'petonly': config.execution.petprep_dir}
+    recovered = collect_pet_only_derivatives(str(pet), roots)
     assert recovered['hmc_petref'].endswith('_desc-hmc_petref.nii.gz')
     assert (
         Path(recovered['transforms']['hmc']).read_bytes()
         == Path(cache['transforms']['hmc']).read_bytes()
     )
+    saved = config.execution.petprep_dir / 'sub-01/pet/sub-01_desc-twa_petref.nii.gz'
+    assert find_reference(pet, metadata, recovered, roots, 'twa', False) == str(saved)
+
+    # A preferred PET+MRI fit uses the same filenames and HMC reference, but
+    # its per-frame transforms differ. The TWA from the first fit is stale.
+    roots['petmri'] = tmp_path / 'petmri'
+    preferred = _write_motion_cache(roots['petmri'] / 'sub-01/pet', pet, translation_step=2)
+    shutil.copyfile(recovered['hmc_petref'], preferred['hmc_petref'])
+    selected = collect_pet_only_derivatives(str(pet), roots)
+    assert selected == preferred
+    assert find_reference(pet, metadata, selected, roots, 'twa', False) is None
+
     config.workflow.hmc_fwhm = 17
     rerun = pet_only.init_pet_only_hmc_wf(pet_file=str(pet), metadata={}, precomputed=recovered)
     assert not any('pet_hmc_wf' in name for name in rerun.list_node_names())
@@ -1304,12 +1319,18 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
 
     # Missing resampled support reruns only resampling; fitting remains reusable.
     support = next(outputs.rglob('*desc-support_probseg.nii.gz'))
-    support_bytes = support.read_bytes()
+    support_data = nb.load(support).get_fdata()
+    support_json = support.with_suffix('').with_suffix('.json')
+    support_json.unlink()
     support.unlink()
+    config.execution.work_dir = tmp_path / 'partial-reuse-work'
     partial = init_petprep_wf()
     assert not any('pet_template_reg_wf.register' in name for name in partial.list_node_names())
     assert any(isinstance(node.interface, ResampleSeries) for node in partial._get_all_nodes())
-    support.write_bytes(support_bytes)
+    partial.run(plugin='Linear')
+    np.testing.assert_array_equal(nb.load(support).get_fdata(), support_data)
+    regenerated_metadata = json.loads(support_json.read_text())
+    assert regenerated_metadata['PETReferenceSHA256'] == transform_metadata['PETReferenceSHA256']
 
     config.workflow.petref = 'first5min'
     changed_reference = init_petprep_wf().list_node_names()

@@ -75,6 +75,40 @@ def test_dynamic_reference_requires_reusable_motion(derivatives):
     assert find_reference(source, metadata, {}, roots, 'first5min', False) is None
 
 
+@pytest.mark.parametrize('changed', ['transform', 'reference'])
+def test_reference_requires_selected_motion_fit(derivatives, tmp_path, changed):
+    import nitransforms as nt
+
+    source, metadata, petref, roots, _, _ = derivatives
+    nb.Nifti1Image(np.ones((4, 4, 4, 2)), np.eye(4)).to_filename(source)
+    metadata.update(FrameTimesStart=[0, 60], FrameDuration=[60, 60])
+    fits = []
+    for i, root in enumerate((roots['petprep'], tmp_path / 'mri')):
+        directory = root / 'sub-01/ses-A/pet'
+        directory.mkdir(parents=True, exist_ok=True)
+        reference = directory / 'sub-01_desc-hmc_petref.nii.gz'
+        transform = directory / 'sub-01_from-orig_to-petref_mode-image_xfm.txt'
+        ref_data = np.full((4, 4, 4), 1.0 + (i if changed == 'reference' else 0))
+        nb.Nifti1Image(ref_data, np.eye(4)).to_filename(reference)
+        matrices = np.tile(np.eye(4), (2, 1, 1))
+        matrices[0, 0, 3] = i if changed == 'transform' else 0
+        nt.linear.LinearTransformsMapping(matrices).to_filename(transform, fmt='itk')
+        fits.append({'hmc_petref': str(reference), 'transforms': {'hmc': str(transform)}})
+
+    roots['mri'] = tmp_path / 'mri'
+    _write_derivative(petref, reference_metadata(metadata, 'first5min', False))
+    assert find_reference(source, metadata, fits[0], roots, 'first5min', False) is None
+    original = fits[0]
+    _write_derivative(
+        petref,
+        reference_metadata(
+            metadata, 'first5min', False, original['hmc_petref'], original['transforms']['hmc']
+        ),
+    )
+    assert find_reference(source, metadata, original, roots, 'first5min', False) == str(petref)
+    assert find_reference(source, metadata, fits[1], roots, 'first5min', False) is None
+
+
 def test_template_space_reference_is_not_a_native_reference(derivatives):
     source, metadata, petref, roots, _, _ = derivatives
     warped = petref.with_name(petref.name.replace('_desc-', '_space-MNI152NLin2009cAsym_desc-'))
@@ -140,6 +174,13 @@ def test_target_sources_and_partial_reuse(derivatives, res, cohort):
         assert find(spec={**spec, 'res': '1'}) == (None, None)
     assert find(metadata={**metadata, 'Units': 'kBq/mL'}) == (registration, None)
 
+    # Another root can supply a reference with the same basename.
+    other_ref = roots['petprep'].parent / 'another' / petref.name
+    _write_derivative(other_ref, reference_metadata(metadata, 'first5min', False))
+    assert find(petref=other_ref) == (registration, {'pet': str(pet), 'support': str(support)})
+    nb.Nifti1Image(np.zeros((4, 4, 4)), np.eye(4)).to_filename(other_ref)
+    assert find(petref=other_ref) == (None, None)
+
     # Each difference from the previous default recipe prevents reuse of the
     # old registration and resampling, but the native reference remains valid.
     for key, value in (
@@ -189,6 +230,46 @@ def test_target_sources_and_partial_reuse(derivatives, res, cohort):
     support.unlink()
     assert find() == (registration, None)
     inverse.unlink()
+    assert find() == (None, None)
+
+
+def test_target_reuse_checks_motion_when_the_reference_image_is_identical(derivatives):
+    source, metadata, petref, roots, fixed, mask = derivatives
+    nb.Nifti1Image(np.ones((4, 4, 4, 2)), np.eye(4)).to_filename(source)
+    metadata.update(FrameTimesStart=[0, 60], FrameDuration=[60, 60])
+    space = 'MNI152NLin2009cAsym'
+    prefix = source.name.removesuffix('_pet.nii.gz')
+    directory = petref.parent
+    settings = reference_metadata(metadata, 'first5min', False)
+    fit = {'ReferenceSHA256': 'same-motion-reference', 'TransformSHA256': 'first-fit'}
+    _write_derivative(petref, {**settings, 'MotionFit': fit})
+    registration = registration_metadata(
+        petref, fixed, mask, {**settings, 'MotionFit': fit}, space, 2, False
+    )
+    forward = _write_derivative(
+        directory / f'{prefix}_res-2_from-petref_to-{space}_mode-image_xfm.h5', registration
+    )
+    _write_derivative(
+        directory / f'{prefix}_res-2_from-{space}_to-petref_mode-image_xfm.h5', registration
+    )
+    spatial = f'{prefix}_space-{space}_res-2'
+    _write_derivative(directory / f'{spatial}_desc-first5min_petref.nii.gz', registration)
+    sampled = resampling_metadata(source, forward, registration, metadata)
+    output = _write_derivative(directory / f'{spatial}_desc-preproc_pet.nii.gz', sampled)
+    _write_derivative(directory / f'{spatial}_desc-support_probseg.nii.gz', sampled)
+
+    def find():
+        return find_target_derivatives(
+            source, metadata, petref, roots, space, {'res': 2}, 'first5min', False, False
+        )
+
+    reg_cache, image_cache = find()
+    assert reg_cache['forward'] == str(forward)
+    assert image_cache['pet'] == str(output)
+    other_fit = {**fit, 'TransformSHA256': 'second-fit'}
+    _write_derivative(output, {**sampled, 'MotionFit': other_fit})
+    assert find() == (reg_cache, None)
+    _write_derivative(petref, {**settings, 'MotionFit': other_fit})
     assert find() == (None, None)
 
 
