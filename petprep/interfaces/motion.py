@@ -42,7 +42,7 @@ class MotionPlotInputSpec(BaseInterfaceInputSpec):
             'transforms to the original data in native PET space'
         ),
     )
-    fd_file = File(exists=True, desc='Confounds file containing framewise displacement')
+    fd_file = File(exists=True, desc='TSV file containing framewise displacement')
     duration = traits.Float(0.2, usedefault=True, desc='Frame duration for the GIF (seconds)')
 
 
@@ -195,18 +195,15 @@ class MotionPlot(SimpleInterface):
 
     def _load_framewise_displacement(self, fd_file: str) -> np.ndarray:
         framewise_disp = pd.read_csv(fd_file, sep='\t')
-        if 'framewise_displacement' in framewise_disp:
-            fd_values = framewise_disp['framewise_displacement']
-        elif 'FD' in framewise_disp:
-            fd_values = framewise_disp['FD']
-        else:
-            available = ', '.join(framewise_disp.columns)
-            raise ValueError(
-                'Could not find framewise displacement column in confounds file '
-                f'(available columns: {available})'
-            )
+        for column in ('framewise_displacement', 'FD', 'FramewiseDisplacement'):
+            if column in framewise_disp:
+                return np.asarray(framewise_disp[column].fillna(0.0), dtype=float)
 
-        return np.asarray(fd_values.fillna(0.0), dtype=float)
+        available = ', '.join(framewise_disp.columns)
+        raise ValueError(
+            'Could not find framewise displacement column in TSV file '
+            f'(available columns: {available})'
+        )
 
     def _build_animation(
         self,

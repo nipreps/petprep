@@ -7,6 +7,12 @@ sections:
   - bids: {datatype: figures, desc: summary, suffix: pet}
   - bids: {datatype: figures, desc: validation, suffix: pet}
   - bids: {datatype: figures, desc: hmc, suffix: pet}
+    caption: >
+      Hover to compare PET frames before and after head motion correction.
+      When available, the plot below shows framewise displacement in millimeters
+      for the displayed frame. Red segments mark displacement of 3 mm or more.
+    static: false
+    subtitle: Motion correction
   - bids: {datatype: figures, desc: carpetplot, suffix: pet}
   - bids: {datatype: figures, desc: confoundcorr, suffix: pet}
   - bids: {datatype: figures, desc: coreg, suffix: pet}

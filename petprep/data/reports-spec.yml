@@ -49,7 +49,10 @@ sections:
     subtitle: PET Summary and Carpet Plot
 
   - bids: {datatype: figures, desc: hmc, suffix: pet}
-    caption: Animated frames before and after PET head motion correction with synchronized framewise displacement trace (keep cursor over image to restart). Below is a lineplot of the Framewise Displacement (FD) in mm per frame. Red line segments between points indicate frames where FD exceeds 3 mm, suggesting motion that may impact data quality.
+    caption: >
+      Hover to compare PET frames before and after head motion correction.
+      When available, the plot below shows framewise displacement in millimeters
+      for the displayed frame. Red segments mark displacement of 3 mm or more.
     static: false
     subtitle: Motion correction
 

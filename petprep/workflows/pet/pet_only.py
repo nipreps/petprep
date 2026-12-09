@@ -11,6 +11,8 @@ from niworkflows.interfaces.header import ValidateImage
 
 from ... import config
 from ...data import load as load_data
+from ...interfaces.confounds import FramewiseDisplacement, FSLMotionParams
+from ...interfaces.motion import MotionPlot
 from ...interfaces.pet_only import PETOnlyDataSink
 from ...interfaces.reference_mask import ExtractRefRegion
 from ...interfaces.reports import (
@@ -214,14 +216,15 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
 
 
 def init_pet_only_reference_wf(*, pet_file, metadata, cached=None, name='pet_reference_wf'):
-    """Stage 2: construct the requested reference independently of motion fitting."""
+    """Stage 2: prepare the registration reference and report native motion correction."""
     workflow = Workflow(name=name)
     nvols, mem_gb = estimate_pet_mem_usage(pet_file)
+    motion_enabled = nvols > 1 and not config.workflow.hmc_off
     workflow.__desc__ = (
         reference_description(
             config.workflow.petref,
             nvols,
-            motion_enabled=nvols > 1 and not config.workflow.hmc_off,
+            motion_enabled=motion_enabled,
             reused=bool(cached),
         )
         + '\n\n'
@@ -243,17 +246,49 @@ def init_pet_only_reference_wf(*, pet_file, metadata, cached=None, name='pet_ref
     settings.inputs.strategy = config.workflow.petref
     settings.inputs.hmc_off = config.workflow.hmc_off
     workflow.add_nodes([inputnode])
-    if nvols > 1 and not config.workflow.hmc_off:
+
+    # The report and frame-based registration references share the native resampling.
+    if motion_enabled or (not cached and config.workflow.petref != 'template'):
+        corrected = pe.Node(
+            ResampleSeries(mode='constant', num_threads=config.nipype.omp_nthreads),
+            name='motion_corrected',
+            mem_gb=mem_gb['resampled'],
+        )
+        workflow.connect(inputnode, 'pet_file', corrected, 'in_file')
+        workflow.connect(inputnode, 'motion_reference', corrected, 'ref_file')
+        workflow.connect(inputnode, 'motion_xfm', corrected, 'transforms')
+
+    if motion_enabled:
         workflow.connect(inputnode, 'motion_reference', settings, 'motion_reference')
         workflow.connect(inputnode, 'motion_xfm', settings, 'motion_xfm')
+        motion_params = pe.Node(FSLMotionParams(), name='motion_params')
+        fdisp = pe.Node(FramewiseDisplacement(), name='fdisp')
+        report = pe.Node(MotionPlot(), name='motion_report', mem_gb=mem_gb['motion_report'])
+        ds_report = _sink(pet_file, 'ds_report_motion', desc='hmc', suffix='pet')
+        ds_report.inputs.datatype = 'figures'
+        workflow.connect(
+            [
+                (
+                    inputnode,
+                    motion_params,
+                    [('motion_reference', 'petref_file'), ('motion_xfm', 'xfm_file')],
+                ),
+                (motion_params, fdisp, [('out_file', 'in_file')]),
+                (inputnode, report, [('pet_file', 'original_pet')]),
+                (corrected, report, [('out_file', 'corrected_pet')]),
+                (fdisp, report, [('out_file', 'fd_file')]),
+                (report, ds_report, [('svg_file', 'in_file')]),
+            ]
+        )
+
     workflow.connect(settings, 'settings', outputnode, 'reference_settings')
     if cached:
         config.loggers.workflow.info(
-            'PET Stage 2: Found matching %s reference derivatives - skipping Stage 2',
+            'PET Stage 2: Reusing %s registration reference: %s',
             config.workflow.petref,
+            cached,
         )
         outputnode.inputs.petref = cached
-        config.loggers.workflow.info('Reusing registration reference: %s', cached)
         return workflow
     config.loggers.workflow.info(
         'PET Stage 2: Building the %s registration reference',
@@ -284,25 +319,7 @@ def init_pet_only_reference_wf(*, pet_file, metadata, cached=None, name='pet_ref
     if config.workflow.petref == 'template':
         workflow.connect(inputnode, 'pet_file', reference, 'pet_file')
     else:
-        corrected = pe.Node(
-            ResampleSeries(mode='constant', num_threads=config.nipype.omp_nthreads),
-            name='motion_corrected',
-            mem_gb=mem_gb['resampled'],
-        )
-        workflow.connect(
-            [
-                (
-                    inputnode,
-                    corrected,
-                    [
-                        ('pet_file', 'in_file'),
-                        ('motion_reference', 'ref_file'),
-                        ('motion_xfm', 'transforms'),
-                    ],
-                ),
-                (corrected, reference, [('out_file', 'pet_file')]),
-            ]
-        )
+        workflow.connect(corrected, 'out_file', reference, 'pet_file')
     return workflow
 
 

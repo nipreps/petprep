@@ -67,6 +67,12 @@ The registration reference is then built from motion-corrected PET. For static
 3D or singleton 4D input, no HMC estimation is needed: identity motion transforms
 and a 3D reference are used.
 
+For each dynamic acquisition processed with motion correction, the PET section
+of the HTML report includes a **Motion correction** figure. Hover over the
+figure to compare the original and motion-corrected frames side by side in
+native PET space. The plot beneath the images shows the framewise displacement
+in millimeters for each frame.
+
 ``--petref`` continues to control reference construction. PET-only processing
 defaults to ``twa`` and supports ``template``, ``twa``, ``sum``, and ``first5min``.
 ``template`` refers to the within-run HMC template, independently of the fixed

@@ -13,6 +13,7 @@ import pytest
 from petprep import config
 from petprep.cli.parser import parse_args
 from petprep.interfaces import DerivativesDataSink
+from petprep.interfaces.motion import MotionPlot
 from petprep.interfaces.pet_only import PETOnlyDataSink
 from petprep.interfaces.tacs import ExtractTACs
 from petprep.tests.test_config import _reset_config
@@ -91,11 +92,13 @@ def test_pet_only_graph(pet_only_config, nframes, caplog):
     assert not config.workflow.run_reconall
     assert config.execution.participant_label == ['01']
     assert config.workflow.spaces.get_spaces() == ['MNI152NLin2009cAsym']
+    # Native motion QC is shared across the requested output resolutions.
+    config.workflow.spaces.add(('MNI152NLin2009cAsym', {'res': '1'}))
     caplog.set_level('INFO', logger='nipype.workflow')
     workflow = init_petprep_wf()
     nodes = workflow.list_node_names()
     assert not any('anat_fit' in node or 'reconall' in node for node in nodes)
-    assert any('pet_template_reg_wf.register' in node for node in nodes)
+    assert sum('pet_template_reg_wf.register' in node for node in nodes) == 2
     assert any('ds_morph' in node for node in nodes)
     assert not any('pet_refmask_wf' in node for node in nodes)
     assert (
@@ -104,6 +107,10 @@ def test_pet_only_graph(pet_only_config, nframes, caplog):
     )
     assert any('pet_hmc_wf' in node for node in nodes) == (nframes > 1)
     assert any('ds_hmc_wf' in node for node in nodes) == (nframes > 1)
+    motion_plots = [
+        node for node in workflow._get_all_nodes() if isinstance(node.interface, MotionPlot)
+    ]
+    assert len(motion_plots) == int(nframes > 1)
     methods = workflow.visit_desc()
     assert 'MNI152NLin2009cAsym' in methods
     assert 'Schaefer2018100Parcels7Networks' in methods
@@ -198,8 +205,9 @@ def test_cached_motion_reference_execution(pet_only_config, tmp_path, monkeypatc
     workflow = init_pet_only_prepare_wf(pet_file=str(pet), metadata=metadata, precomputed=cache)
     workflow.base_dir = str(tmp_path / 'fresh-work')
     assert not any('pet_hmc_wf' in name for name in workflow.list_node_names())
-    assert ('pet_reference_wf.motion_corrected' in workflow.list_node_names()) == (
-        strategy != 'template'
+    # The reference and report share one native resampling when the strategy needs it.
+    assert (
+        sum(isinstance(node.interface, ResampleSeries) for node in workflow._get_all_nodes()) == 1
     )
     workflow.run(plugin='Linear')
     saved = next(config.execution.petprep_dir.rglob(f'*desc-{strategy}_petref.nii.gz'))
@@ -233,11 +241,65 @@ def test_cached_motion_reference_execution(pet_only_config, tmp_path, monkeypatc
     )
     assert not any('pet_hmc_wf' in name for name in reused.list_node_names())
     assert not any(name.endswith('.reference') for name in reused.list_node_names())
-    assert not any(isinstance(node.interface, ResampleSeries) for node in reused._get_all_nodes())
+    assert sum(isinstance(node.interface, ResampleSeries) for node in reused._get_all_nodes()) == 1
     reference_methods = reused.get_node('pet_reference_wf').visit_desc().lower()
     strategy_text = 'first 5 minutes' if strategy == 'first5min' else 'motion reference'
     assert 'reused' in reference_methods
     assert strategy_text in reference_methods
+
+
+def test_pet_only_motion_report(pet_only_config, tmp_path):
+    """Render a moving phantom with cached motion and show its animation in both reports."""
+    from petprep import data
+    from petprep.reports.core import run_reports
+    from petprep.workflows.pet.pet_only import init_pet_only_prepare_wf
+
+    pet = pet_only_config / 'sub-01/ses-02/pet/sub-01_ses-02_trc-FDG_run-1_pet.nii.gz'
+    pet.parent.mkdir(parents=True)
+    phantom = np.zeros((12, 12, 12), dtype='float32')
+    phantom[3:8, 3:8, 3:8] = 4
+    phantom[5, 5, 5] = 8
+    frames = np.stack([np.roll(phantom, shift, axis=0) for shift in range(3)], axis=-1)
+    nb.Nifti1Image(frames, np.eye(4)).to_filename(pet)
+    cache = _write_motion_cache(tmp_path / 'previous', pet)
+    config.workflow.petref = 'template'
+    workflow = init_pet_only_prepare_wf(
+        pet_file=str(pet),
+        metadata={'FrameTimesStart': [0, 10, 20], 'FrameDuration': [10, 10, 10]},
+        precomputed=cache,
+        reference_cache=cache['hmc_petref'],
+    )
+    workflow.base_dir = str(tmp_path / 'work')
+    graph = workflow.run(plugin='Linear')
+    plot = next(node for node in graph if isinstance(node.interface, MotionPlot))
+    np.testing.assert_array_equal(nb.load(plot.result.inputs['original_pet']).get_fdata(), frames)
+    corrected = nb.load(plot.result.inputs['corrected_pet'])
+    np.testing.assert_allclose(corrected.get_fdata(), np.stack([phantom] * 3, axis=-1), atol=1e-5)
+
+    output = config.execution.petprep_dir
+    (figure,) = output.rglob('*_desc-hmc_pet.svg')
+    assert figure.name == 'sub-01_ses-02_trc-FDG_run-1_desc-hmc_pet.svg'
+    svg = figure.read_text()
+    assert svg.count('<image class="frame ') == 3
+    np.testing.assert_allclose(
+        [float(value) for value in re.findall(r'data-value="([\d.]+)"', svg)], [0, 1, 1]
+    )
+    for spec, entities in (
+        ('reports-spec.yml', {'subject': '01'}),
+        ('reports-spec-pet.yml', {'subject': '01', 'session': '02'}),
+    ):
+        report_name = f'{Path(spec).stem}.html'
+        error = run_reports(
+            output,
+            '01',
+            'test',
+            bootstrap_file=data.load(spec),
+            out_filename=report_name,
+            **entities,
+        )
+        assert error is None
+        html = (output / report_name).read_text()
+        assert re.search(rf'<object\b[^>]*\bdata="[^"]*/{re.escape(figure.name)}"', html)
 
 
 def test_motion_outputs_can_be_rediscovered(pet_only_config, tmp_path, monkeypatch):
@@ -317,6 +379,7 @@ def test_disabled_motion_preserves_fitted_derivatives(pet_only_config, tmp_path)
     methods = workflow.visit_desc().lower()
     assert 'identity' in methods
     assert 'mri_robust_template' not in methods
+    assert not any(isinstance(node.interface, MotionPlot) for node in workflow._get_all_nodes())
     workflow.run(plugin='Linear')
 
     reference = next(output_dir.rglob('*desc-twa_petref.nii.gz'))
