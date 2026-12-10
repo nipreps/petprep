@@ -92,6 +92,8 @@ def test_pet_only_figure_resolutions(tmp_path, bootstrap_file, filters):
         link = obj.xpath('../following-sibling::small[1]/a')[0]
         assert link.get('href') == obj.get('data')
         assert Path(link.text).name == filename
+
+
 @pytest.mark.skipif(shutil.which('pandoc') is None, reason='HTML citations require pandoc')
 def test_report_cites_petprep(minimal_bids, tmp_path):
     with mock_config(bids_dir=minimal_bids):
