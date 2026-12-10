@@ -10,7 +10,7 @@ license: Apache-2.0
 preferred-citation:
   type: conference-paper
   authors:
-    - family-names: Nørgaard
+    - family-names: Norgaard
       given-names: Martin
     - family-names: Esteban
       given-names: Oscar
