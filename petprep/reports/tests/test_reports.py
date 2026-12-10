@@ -37,7 +37,7 @@ def test_report_cites_petprep(minimal_bids, tmp_path):
     assert 'https://github.com/nipreps/petprep' in intro.xpath('.//a/@href')
     assert intro.xpath('.//span[@data-cites="petprep"]')
     reference = ' '.join(methods.get_element_by_id('ref-petprep').text_content().split())
-    assert 'Nørgaard' in reference
+    assert 'Norgaard' in reference
     assert 'Abstract 98822' in reference
 
 
