@@ -6,8 +6,11 @@ import pytest
 from bids.layout import BIDSLayout
 from lxml import html
 
+from petprep.cli.workflow import build_boilerplate
 from petprep.reports import core
 from petprep.reports.core import generate_reports
+from petprep.workflows.base import init_single_subject_wf
+from petprep.workflows.tests import mock_config
 
 from ... import config, data
 
@@ -89,6 +92,27 @@ def test_pet_only_figure_resolutions(tmp_path, bootstrap_file, filters):
         link = obj.xpath('../following-sibling::small[1]/a')[0]
         assert link.get('href') == obj.get('data')
         assert Path(link.text).name == filename
+@pytest.mark.skipif(shutil.which('pandoc') is None, reason='HTML citations require pandoc')
+def test_report_cites_petprep(minimal_bids, tmp_path):
+    with mock_config(bids_dir=minimal_bids):
+        config.execution.aggr_ses_reports = 4
+        out_dir = config.execution.petprep_dir
+        (out_dir / 'logs').mkdir(exist_ok=True)
+        config_file = tmp_path / 'petprep.toml'
+        config.to_filename(config_file)
+        build_boilerplate(config_file, init_single_subject_wf('01'))
+        assert not generate_reports(['01'], out_dir, config.execution.run_uuid)
+        report = html.fromstring((out_dir / 'sub-01.html').read_bytes())
+
+    methods = report.get_element_by_id('html-tab-pane')
+    intro = methods.find('.//p')
+    intro_text = ' '.join(intro.text_content().split())
+    assert f'PETPrep version {config.environment.version}' in intro_text
+    assert 'https://github.com/nipreps/petprep' in intro.xpath('.//a/@href')
+    assert intro.xpath('.//span[@data-cites="petprep"]')
+    reference = ' '.join(methods.get_element_by_id('ref-petprep').text_content().split())
+    assert 'Norgaard' in reference
+    assert 'Abstract 98822' in reference
 
 
 # Test with and without sessions' aggregation

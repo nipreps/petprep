@@ -10,5 +10,5 @@ If you are participating because of your affiliation with another organization (
 
 | **Lastname** | **Name** | **Handle** | **ORCID** | **Affiliation** |
 | --- | --- | --- | --- | --- |
-| Nørgaard | Martin | @mnoergaard | 0000-0003-2131-5688 | Department of Computer Science, University of Copenhagen |
+| Norgaard | Martin | @mnoergaard | 0000-0003-2131-5688 | Department of Computer Science, University of Copenhagen |
 | Poldrack | Russell A. | @poldrack | 0000-0001-6755-0259 | Department of Psychology, Stanford University, CA, USA |

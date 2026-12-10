@@ -200,10 +200,7 @@ def build_boilerplate(config_file, workflow):
 
         from .. import data
 
-        bib_text = data.load.readable('boilerplate.bib').read_text()
-        citation_files['bib'].write_text(
-            bib_text.replace('PETPrep <version>', f'PETPrep {config.environment.version}')
-        )
+        citation_files['bib'].write_text(data.load.readable('boilerplate.bib').read_text())
 
         # Generate HTML file resolving citations
         cmd = [

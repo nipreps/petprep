@@ -82,7 +82,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt update
-          sudo apt install -y --no-install-recommends graphviz
+          sudo apt install -y --no-install-recommends graphviz pandoc
       - name: Install ANTs for PET-only registration tests
         id: ants
         if: matrix.python-version == '3.12' && matrix.dependencies == 'latest'

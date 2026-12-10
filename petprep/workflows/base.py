@@ -279,10 +279,9 @@ def init_single_subject_wf(subject_id: str, session_id: str | list[str] | None =
         name='_'.join(['sub', subject_id, *(('ses', ses_str) if ses_str else ()), 'wf'])
     )
     workflow.__desc__ = f"""
-Results included in this manuscript come from preprocessing
-performed using *PETPrep* {config.environment.version}
-(@fmriprep1; @fmriprep2; RRID:SCR_016216),
-which is based on *Nipype* {config.environment.nipype_version}
+Data were preprocessed with *PETPrep* version {config.environment.version} [@petprep],
+available at [https://github.com/nipreps/petprep](https://github.com/nipreps/petprep).
+*PETPrep* is based on *Nipype* {config.environment.nipype_version}
 (@nipype1; @nipype2; RRID:SCR_002502).
 
 """
