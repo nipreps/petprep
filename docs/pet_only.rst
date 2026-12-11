@@ -221,8 +221,10 @@ Template registration
 
 The new ``init_pet_template_reg_wf`` follows CATNIP's registration strategy:
 
-* Header, intensity center-of-mass, and principal-axis initializations; an
-  indeterminate principal-axis candidate is omitted.
+* Intensity center-of-mass initialization is always attempted. Header
+  initialization is attempted when the physical bounding boxes of the PET and
+  template overlap. Principal-axis initialization is attempted when both images
+  have identifiable axes.
 * ANTs rigid, affine, then SyN stages with mutual information, a four-level
   pyramid, winsorization, and no histogram matching.
 * Candidate comparison on the fixed template brain mask, with the highest MI

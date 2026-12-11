@@ -88,15 +88,24 @@ def _axes(covariance):
     return vectors
 
 
+def _world_bounds(image):
+    """Return world-axis bounds of the field of view, including voxel edges."""
+    from itertools import product
+
+    corners = list(product(*[(-0.5, size - 0.5) for size in image.shape]))
+    world = nb.affines.apply_affine(image.affine, corners)
+    return world.min(axis=0), world.max(axis=0)
+
+
 def registration_initializations(fixed_image, moving_image, fixed_mask):
-    """Write fixed-to-moving ITK transforms; omit indeterminate principal axes."""
+    """Write fixed-to-moving ITK transforms for the available initializations."""
     from itertools import product
     from pathlib import Path
 
     import nibabel as nb
     import numpy as np
 
-    from petprep.utils.pet_registration import _axes, _moments
+    from petprep.utils.pet_registration import _axes, _moments, _world_bounds
 
     fixed, moving, mask = (nb.load(path) for path in (fixed_image, moving_image, fixed_mask))
     if fixed.shape != mask.shape or not np.allclose(fixed.affine, mask.affine):
@@ -104,10 +113,13 @@ def registration_initializations(fixed_image, moving_image, fixed_mask):
     fixed_center, fixed_covariance = _moments(fixed, mask.get_fdata() > 0)
     moving_center, moving_covariance = _moments(moving)
     shift = moving_center - fixed_center
-    candidates = [
-        ('header', np.eye(3), np.zeros(3), np.zeros(3)),
-        ('com', np.eye(3), shift, fixed_center),
-    ]
+    candidates = []
+    # Identity cannot sample the moving image if any world-axis intervals are disjoint.
+    fixed_min, fixed_max = _world_bounds(fixed)
+    moving_min, moving_max = _world_bounds(moving)
+    if np.all(fixed_min < moving_max) and np.all(moving_min < fixed_max):
+        candidates.append(('header', np.eye(3), np.zeros(3), np.zeros(3)))
+    candidates.append(('com', np.eye(3), shift, fixed_center))
     fixed_axes, moving_axes = _axes(fixed_covariance), _axes(moving_covariance)
     if fixed_axes is not None and moving_axes is not None:
         rotations = [(moving_axes * signs) @ fixed_axes.T for signs in product((1, -1), repeat=3)]

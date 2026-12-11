@@ -68,7 +68,9 @@ def registration_description(template=None, specification=None, *, reused=False,
     text = (
         f'The PET reference was registered directly to {target} using {method} with '
         "mutual information. Following Granville Matheson's CATNIP strategy, registration was "
-        'initialized from image headers, centers of mass, and, when identifiable, principal axes. '
+        'initialized from centers of mass and, when identifiable, principal axes. '
+        'Image headers provided an additional initialization when the physical bounding boxes '
+        'of the images overlapped. '
         'The candidate with the highest mutual information within the template brain mask '
         'was selected. Rigid and affine registration used the full image. The SyN metric '
         f'was restricted to the template brain mask dilated by {REGISTRATION_MASK_DILATION_MM:g} '
@@ -92,9 +94,9 @@ def init_pet_template_reg_wf(
     conservative nonlinear regularization and spatial scales, without
     histogram matching. Only SyN is restricted to a template brain mask dilated
     by 5 mm. The original mask is used for initialization and candidate comparison.
-    Indeterminate principal axes are
-    omitted. Unlike CATNIP's runner, failure of an ANTs candidate fails this
-    draft workflow, and affine plausibility gates are not yet implemented.
+    Disjoint physical bounding boxes rule out header initialization, and
+    indeterminate principal axes are omitted. An ANTs error in any attempted
+    candidate still stops the workflow. Affine plausibility gates are not yet implemented.
     """
     workflow = Workflow(name=name)
     workflow.__desc__ = registration_description(template, specification, sloppy=sloppy)

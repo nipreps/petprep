@@ -1220,7 +1220,15 @@ def test_registration_mask_rejects_empty_mask(tmp_path, monkeypatch):
         registration_masks(str(source), 5.0)
 
 
-def test_com_initialization_direction(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ('shift', 'expected_names'),
+    [
+        ([7, -4, 2], ['header', 'com', 'principalaxes']),
+        ([330, -330, 2], ['com', 'principalaxes']),
+    ],
+    ids=['overlapping', 'disjoint'],
+)
+def test_com_initialization_direction(tmp_path, monkeypatch, shift, expected_names):
     import nitransforms as nt
 
     monkeypatch.chdir(tmp_path)
@@ -1235,15 +1243,15 @@ def test_com_initialization_direction(tmp_path, monkeypatch):
     moving = tmp_path / 'moving.nii.gz'
     mask = tmp_path / 'mask.nii.gz'
     affine = np.eye(4)
-    shift = [7, -4, 2]
     moved_affine = affine.copy()
     moved_affine[:3, 3] = shift
     nb.Nifti1Image(data, affine).to_filename(fixed)
-    nb.Nifti1Image(data, moved_affine).to_filename(moving)
+    # Reverse voxel order in X while preserving the translated physical image.
+    nb.Nifti1Image(data, moved_affine).as_reoriented([[0, -1], [1, 1], [2, 1]]).to_filename(moving)
     nb.Nifti1Image(np.ones(data.shape), affine).to_filename(mask)
     files, names = registration_initializations(str(fixed), str(moving), str(mask))
-    assert names == ['header', 'com', 'principalaxes']
-    transform = nt.linear.load(files[1])
+    assert names == expected_names
+    transform = nt.linear.load(files[names.index('com')])
     np.testing.assert_allclose(transform.map([7, 8, 9])[0], np.array([7, 8, 9]) + shift)
 
 
