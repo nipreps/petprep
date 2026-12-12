@@ -296,7 +296,8 @@ def test_deprecated_force_bbr_flag_is_removed_from_namespace(tmp_path, capsys):
     assert 'will be removed in a later version' in err
 
 
-def test_parse_args_skips_subjects_missing_pet_or_t1w(tmp_path):
+@pytest.mark.parametrize(('options', 'expected'), [([], ['01']), (['--pet-only'], ['01', '02'])])
+def test_parse_args_skips_subjects_missing_required_data(tmp_path, options, expected):
     bids = tmp_path / 'bids'
     out_dir = tmp_path / 'out'
     work_dir = tmp_path / 'work'
@@ -336,10 +337,11 @@ def test_parse_args_skips_subjects_missing_pet_or_t1w(tmp_path):
                 '--skip-bids-validation',
                 '-w',
                 str(work_dir),
+                *options,
             ]
         )
 
-        assert config.execution.participant_label == ['01']
+        assert config.execution.participant_label == expected
     finally:
         _reset_config()
 
@@ -964,6 +966,16 @@ def test_reference_mask_options(tmp_path, minimal_bids, monkeypatch, capsys):
     assert config.workflow.ref_mask_name == 'semiovale'
     _reset_config()
 
+    parse_args(args=base_args + ['--seg', 'wmparc', '--ref-mask-name', 'semiovale'])
+    assert config.workflow.seg == 'wm'
+    assert config.workflow.ref_mask_name == 'semiovale'
+    _reset_config()
+
+    parse_args(args=base_args + ['--pet-only', '--seg', 'wmparc', '--ref-mask-name', 'semiovale'])
+    assert config.workflow.seg == 'wmparc'
+    assert config.workflow.ref_mask_name == 'semiovale'
+    _reset_config()
+
     parse_args(args=base_args + ['--seg', 'aparcaseg', '--ref-mask-name', 'cc'])
     assert config.workflow.seg == 'aparcaseg'
     assert config.workflow.ref_mask_name == 'cc'
@@ -1004,6 +1016,12 @@ def test_inferior_cerebellum_reference_name(tmp_path, minimal_bids, monkeypatch,
 
         parse_args(args=atlas_args)
         assert config.workflow.ref_mask_index is None
+
+        _reset_config()
+        parse_args(args=[*atlas_args, '--pet-only'])
+        assert config.workflow.ref_mask_name == 'inferiorcerebellum'
+        assert not config.workflow.run_reconall
+        assert config.execution.output_spaces.get_spaces() == ['MNI152NLin2009cAsym']
     finally:
         _reset_config()
 

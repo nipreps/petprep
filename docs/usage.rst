@@ -428,6 +428,19 @@ and uses its label table to name the regions.
 The ``gtm`` segmentation is a whole-brain segmentation that includes the
 cerebral cortex, subcortical structures, and cerebellum.
 
+With ``--pet-only``, PETPrep fetches both the segmentation image and its label
+table from TemplateFlow. The default template, ``MNI152NLin2009cAsym``, provides
+``gtm``, ``brainstem``, ``aparcaseg``, ``thalamicNuclei``,
+``hippocampusAmygdala``, and ``wmparc`` (also accepted as ``wm``).
+PET-only processing uses the spaces in ``--output-spaces``, without adding an
+atlas's anatomical-workflow template. It samples atlas labels onto the output
+PET grid and extracts TACs there.
+With no explicit ``--output-spaces``, the PET-only default is
+``MNI152NLin2009cAsym:res-1``: PET, atlas labels, morphometry and TAC extraction
+use the template's 1 mm isotropic grid. The subject-specific segmentation methods
+described above apply to the anatomical workflow. See :doc:`pet_only` for the
+resource requirements and shared label-table configuration.
+
 To run the segmentation with the default ``gtm`` method, use: ::
 
     $ petprep /data/bids_root /out participant --seg gtm 
@@ -457,6 +470,18 @@ Where ``<N>`` is one of ``100``, ``200``, ``300``, ``400``, ``500``, ``600``,
 
 .. figure:: _static/atlas_Schaefer2018100Parcels17Networks.svg
 
+``Buckner20117Networks`` and ``Buckner201117Networks`` select the 7-network
+and 17-network cerebellar parcellations. ``Diedrichsen2009`` selects the
+cerebellar lobules and deep nuclei. Their published space is
+``MNI152NLin6Asym:res-1``. PET-only processing can also transform the
+Diedrichsen atlas into the default ``MNI152NLin2009cAsym`` space.
+
+``MASSP20`` selects the subcortical atlas in ``MNI152NLin2009cAsym``.
+In the anatomical workflow, selecting
+an atlas with ``--seg`` automatically adds its template to ``--output-spaces``
+and warps the atlas image into anatomical space. PET-only processing measures
+each atlas in the requested PET output space. For more information
+about these atlases, see their respective publications:
 ``Buckner20117Networks`` and ``Buckner201117Networks`` : the Buckner 2011
 cerebellar parcellations with **7 or 17 networks**, respectively. Both are
 retrieved from TemplateFlow in ``MNI152NLin6Asym`` space at **1 mm** resolution,
@@ -587,7 +612,8 @@ The following presets supply their own label indices.
 
 - ``cerebellum``: Cerebellar gray matter (requires the ``--seg gtm`` option).
 - ``inferiorcerebellum`` selects inferior cerebellar gray matter and requires
-  ``--seg Diedrichsen2009`` and FreeSurfer reconstruction.
+  ``--seg Diedrichsen2009``. The anatomical workflow uses a FreeSurfer
+  reconstruction. The PET-only workflow uses template cerebellar cortex labels.
 - ``semiovale``: White matter in the centrum semiovale (requires the ``--seg wm`` option).
 - ``neocortex``: Neocortical gray matter (requires the ``--seg gtm`` option).
 - ``thalamus``: Thalamic gray matter (requires the ``--seg gtm`` option).
@@ -608,7 +634,11 @@ cortex (labels 8 and 47) where the inferior mask has the greater smoothed value.
 This follows the anatomical reference region described by
 `Baker et al. (2017) <https://doi.org/10.1016/j.dib.2017.10.024>`_.
 
-When a reference mask is created, *PETPrep* also generates a TSV table
+With ``--pet-only``, PETPrep applies the reference-region recipe in template
+space and saves the mask, volume and reference TAC in the ``pet/`` directory.
+See :doc:`pet_only` for a complete example.
+
+For a participant anatomical reference mask, *PETPrep* also generates a TSV table
 ``label-<name>_desc-ref_morph.tsv`` saved under the ``anat/`` derivatives folder. This
 table mirrors the segmentation morph tables and contains three columns:
 ``index``, ``name`` and ``volume-mm3``.

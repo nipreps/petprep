@@ -2,18 +2,44 @@ package: petprep
 title: PET report for participant '{subject}', session '{session}' - PETPrep
 sections:
 - name: PET
-  ordering: session
+  ordering: session,task,acquisition,ceagent,reconstruction,direction,run
   reportlets:
   - bids: {datatype: figures, desc: summary, suffix: pet}
+    caption: Summary of PET data acquisition parameters and processing workflow overview, including details such as injected dose, radiotracer used, and scan duration.
+    static: true
+    subtitle: PET Acquisition and Workflow Summary
   - bids: {datatype: figures, desc: validation, suffix: pet}
   - bids: {datatype: figures, desc: hmc, suffix: pet}
+    caption: >
+      Hover to compare PET frames before and after head motion correction.
+      When available, the plot below shows framewise displacement in millimeters
+      for the displayed frame. Red segments mark displacement of 3 mm or more.
+    static: false
+    subtitle: Motion correction
   - bids: {datatype: figures, desc: carpetplot, suffix: pet}
   - bids: {datatype: figures, desc: confoundcorr, suffix: pet}
   - bids: {datatype: figures, desc: coreg, suffix: pet}
+  - bids: {datatype: figures, desc: petnorm, suffix: pet, extension: [.svg]}
+    caption: Experimental direct PET-to-template normalization.
+    static: false
+    subtitle: PET to template normalization
+  - bids: {datatype: figures, desc: templateatlas, suffix: pet, extension: [.svg]}
+    caption: >
+      The colors show the atlas regions used to extract time–activity curves in {space}.
+      Hover to switch between the normalized PET reference and the template T1w image.
+    static: false
+    subtitle: Template-space atlas alignment
   - bids: {datatype: figures, desc: ref, suffix: pet}
     caption: Reference region mask overlaid on the PET reference and anatomical data.
     static: false
     subtitle: Reference mask check
+  - bids: {datatype: figures, desc: templateref, suffix: pet, extension: [.svg]}
+    caption: >
+      The outline shows the {label} reference mask used for TAC extraction in {space}.
+      Hover to switch between the normalized PET reference and the template T1w image.
+    static: false
+    subtitle: Template-space reference mask
 - name: About
   reportlets:
   - bids: {datatype: figures, desc: about, suffix: T1w}
+  - bids: {datatype: figures, desc: about, suffix: pet}

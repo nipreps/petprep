@@ -35,11 +35,13 @@ a hard-limited memory-scope.
 def build_workflow(config_file, retval):
     """Create the Nipype Workflow that supports the whole execution graph."""
 
+    from nipype.interfaces.freesurfer.base import FSCommand
     from niworkflows.utils.bids import collect_participants
     from niworkflows.utils.misc import check_valid_fs_license
 
     from petprep.reports.core import generate_reports
     from petprep.utils.bids import check_pipeline_version
+    from petprep.utils.output_mode import OutputModeError
 
     from .. import config, data
     from ..utils.misc import check_deps
@@ -125,10 +127,17 @@ def build_workflow(config_file, retval):
 
     build_log.log(25, f'\n{" " * 11}* '.join(init_msg))
 
-    retval['workflow'] = init_petprep_wf()
+    try:
+        retval['workflow'] = init_petprep_wf()
+    except OutputModeError as exc:
+        build_log.critical('%s', exc)
+        return retval
 
-    # Check for FS license after building the workflow
-    if not check_valid_fs_license():
+    # A PET-only run may still need FreeSurfer to estimate head motion.
+    needs_freesurfer = not config.workflow.pet_only or any(
+        isinstance(node.interface, FSCommand) for node in retval['workflow']._get_all_nodes()
+    )
+    if needs_freesurfer and not check_valid_fs_license():
         from ..utils.misc import fips_enabled
 
         if fips_enabled():

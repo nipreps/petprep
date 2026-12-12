@@ -28,6 +28,8 @@ import os
 import re
 import time
 from collections import Counter
+from html import escape
+from pathlib import Path
 from uuid import uuid4
 
 import nibabel as nb
@@ -50,6 +52,8 @@ try:
     from nireports._vendored.svgutils import transform as svgt
 except ModuleNotFoundError:  # nireports versions before vendoring svgutils
     from svgutils import transform as svgt
+from nireports.interfaces.reporting.base import SimpleBeforeAfterRPT
+from nireports.reportlets.mosaic import plot_registration
 from nireports.reportlets.utils import compose_view, cuts_from_bbox, extract_svg, robust_set_limits
 from nireports.tools.ndimage import rotate_affine, rotation2canonical
 from smriprep.interfaces.freesurfer import ReconAll
@@ -73,6 +77,48 @@ _OPPOSITE = {
     'S': 'I',
     'I': 'S',
 }
+
+
+def _horizontal_label_edges(labels, x_edges, y_edges):
+    """Merge adjacent pixel faces into straight segments to keep dense atlas SVGs small."""
+    boundaries = np.diff(labels, axis=0, prepend=0, append=0) != 0
+    transitions = np.diff(boundaries.astype('int8'), axis=1, prepend=0, append=0)
+    rows, starts = np.nonzero(transitions == 1)
+    _, stops = np.nonzero(transitions == -1)
+    y = y_edges[rows]
+    start_points = np.column_stack((x_edges[starts], y))
+    end_points = np.column_stack((x_edges[stops], y))
+    return np.stack((start_points, end_points), axis=1)
+
+
+def _draw_atlas_boundaries(image):
+    """Outline label transitions at the pixel edges of the displayed atlas slice."""
+    from matplotlib import patheffects
+    from matplotlib.patches import PathPatch
+    from matplotlib.path import Path
+
+    labels = np.ma.filled(image.get_array(), 0)
+    if not labels.any():
+        return
+
+    left, right, bottom, top = image.get_extent()
+    first_y, last_y = (top, bottom) if image.origin == 'upper' else (bottom, top)
+    x_edges = np.linspace(left, right, labels.shape[1] + 1)
+    y_edges = np.linspace(first_y, last_y, labels.shape[0] + 1)
+    horizontal = _horizontal_label_edges(labels, x_edges, y_edges)
+    vertical = _horizontal_label_edges(labels.T, y_edges, x_edges)[..., ::-1]
+    edges = np.concatenate((horizontal, vertical))
+    path = Path(edges.reshape(-1, 2), np.tile([Path.MOVETO, Path.LINETO], len(edges)))
+    outline = PathPatch(
+        path,
+        transform=image.get_transform(),
+        fill=False,
+        edgecolor='white',
+        linewidth=0.4,
+        capstyle='round',
+        path_effects=[patheffects.withStroke(linewidth=0.95, foreground='#202020')],
+    )
+    image.axes.add_patch(outline)
 
 
 def _plot_registration_with_overlays(
@@ -143,7 +189,11 @@ def _plot_registration_with_overlays(
             display.add_contours(contour, colors='r', levels=[0.5], linewidths=0.5)
 
         for overlay_img, params in overlay_images:
+            image_counts = {view.ax: len(view.ax.images) for view in display.axes.values()}
             display.add_overlay(overlay_img, **params)
+            for ax, previous in image_counts.items():
+                if len(ax.images) > previous:
+                    _draw_atlas_boundaries(ax.images[-1])
 
         svg = extract_svg(display, compress=compress)
         display.close()
@@ -192,7 +242,7 @@ SUBJECT_TEMPLATE = """\
 
 PET_TEMPLATE = """\
 \t\t<details open>
-\t\t<summary>Summary</summary>
+\t\t<summary>{title}</summary>
 \t\t<ul class="elem-desc">
 \t\t\t<li>Original orientation: {ornt}</li>
 \t\t\t<li>Registration: {registration}</li>
@@ -200,8 +250,8 @@ PET_TEMPLATE = """\
 \t\t\t<li>Reference image: {reference}</li>
 \t\t\t<li>Time zero: {time_zero}</li>
 \t\t\t<li>Radiotracer: {radiotracer}</li>
-\t\t\t<li>Injected dose: {dose} {dose_units}</li>
-\t\t\t<li>Scan duration: {duration} minutes</li>
+\t\t\t<li>Injected dose: {dose}</li>
+\t\t\t<li>Scan duration: {duration}</li>
 \t\t\t<li>Number of frames: {n_frames}</li>
 \t\t\t<li>Frame start times (seconds): {frame_start_times}</li>
 \t\t\t<li>Frame durations (seconds): {frame_durations}</li>
@@ -447,60 +497,82 @@ class PETSummary(SummaryInterface):
         if self.inputs.hmc_disabled:
             petref_strategy += ' (head motion correction disabled)'
 
-        meta = self.inputs.metadata or {}
-        time_zero = meta.get('TimeZero', None)
-        radiotracer = meta.get('TracerName')
-        tracer_radionuclide = meta.get('TracerRadionuclide')
-        if radiotracer and tracer_radionuclide:
-            tracer_desc = f'{tracer_radionuclide}{radiotracer}'
-        else:
-            tracer_desc = 'n/a'
-        dose = meta.get('InjectedRadioactivity')
-        dose_units = meta.get('InjectedRadioactivityUnits', '')
-        frame_times = meta.get('FrameTimesStart')
-        frame_durations = meta.get('FrameDuration')
-        n_frames = None
-        duration = None
-        if isinstance(frame_times, list):
-            n_frames = len(frame_times)
-            if isinstance(frame_durations, list):
-                duration = frame_times[-1] + frame_durations[-1]
-            elif frame_durations is not None:
-                duration = frame_times[-1] + frame_durations
-        elif isinstance(frame_durations, list):
-            n_frames = len(frame_durations)
-            duration = sum(frame_durations)
-        elif frame_durations is not None:
-            duration = frame_durations
-
-        if duration is not None:
-            duration = duration / 60.0  # Convert to minutes
-            duration = f'{duration:.1f}'
-        else:
-            duration = 'n/a'
-
-        dose_str = f'{dose}' if dose is not None else 'n/a'
-
         return PET_TEMPLATE.format(
+            title='Summary',
             registration=reg,
             anat_reference=anat_reference,
             reference=petref_strategy,
             ornt=self.inputs.orientation,
-            # Use the metadata dictionary to fill in the details
-            time_zero=time_zero,
-            radiotracer=tracer_desc,
-            dose=dose_str,
-            dose_units=dose_units,
-            duration=duration,
-            n_frames=n_frames,
-            frame_start_times=frame_times,
-            frame_durations=frame_durations,
+            **_pet_acquisition_metadata(self.inputs.metadata),
         )
 
 
 # Backward compatibility alias
 FunctionalSummaryInputSpec = PETSummaryInputSpec
 FunctionalSummary = PETSummary
+
+
+def _pet_acquisition_metadata(metadata, *, n_frames=None):
+    """Format the BIDS acquisition fields shared by both PET reports."""
+    meta = metadata or {}
+    starts = meta.get('FrameTimesStart')
+    durations = meta.get('FrameDuration')
+    duration = None
+    if isinstance(starts, list) and starts:
+        n_frames = len(starts)
+        if isinstance(durations, list) and durations:
+            duration = starts[-1] + durations[-1]
+        elif isinstance(durations, (int, float)):
+            duration = starts[-1] + durations
+    elif isinstance(durations, list) and durations:
+        n_frames = len(durations)
+        duration = sum(durations)
+    elif isinstance(durations, (int, float)):
+        duration = durations
+
+    tracer = meta.get('TracerName')
+    radionuclide = meta.get('TracerRadionuclide')
+    dose = meta.get('InjectedRadioactivity')
+    dose_units = meta.get('InjectedRadioactivityUnits')
+    fields = {
+        'radiotracer': f'{radionuclide}{tracer}' if tracer and radionuclide else None,
+        'dose': f'{dose} {dose_units}' if dose is not None and dose_units else dose,
+        'time_zero': meta.get('TimeZero'),
+        'duration': f'{duration / 60:.1f} minutes' if duration is not None else None,
+        'n_frames': n_frames,
+        'frame_start_times': starts,
+        'frame_durations': durations,
+    }
+    return {
+        key: escape(str(value)) if value is not None else 'n/a' for key, value in fields.items()
+    }
+
+
+class PETOnlySummaryInputSpec(TraitedSpec):
+    source_file = File(exists=True, mandatory=True, desc='Original PET acquisition')
+    metadata = traits.Dict(desc='PET metadata dictionary')
+    template_spaces = traits.List(Str, mandatory=True, desc='TemplateFlow reference spaces')
+    petref_strategy = Str(mandatory=True, desc='Selected PET reference strategy')
+
+
+class PETOnlySummary(SummaryInterface):
+    """Describe one PET acquisition and its template-space preprocessing."""
+
+    input_spec = PETOnlySummaryInputSpec
+
+    def _generate_segment(self):
+        image = nb.load(self.inputs.source_file)
+        spaces = ', '.join(escape(space) for space in self.inputs.template_spaces)
+        return PET_TEMPLATE.format(
+            title=escape(Path(self.inputs.source_file).name),
+            ornt=''.join(nb.aff2axcodes(image.affine)),
+            registration='Direct PET-to-template normalization with ANTs',
+            anat_reference=f'TemplateFlow T1w ({spaces})',
+            reference=f'<code>desc-{escape(self.inputs.petref_strategy)}_petref</code>',
+            **_pet_acquisition_metadata(
+                self.inputs.metadata, n_frames=image.shape[3] if image.ndim == 4 else 1
+            ),
+        )
 
 
 class AboutSummaryInputSpec(BaseInterfaceInputSpec):
@@ -520,12 +592,55 @@ class AboutSummary(SummaryInterface):
         )
 
 
+def _occupied_slice_cuts(image):
+    """Select distinct world-coordinate slices through labels in an axis-aligned RAS image."""
+    mask = np.asanyarray(image.dataobj) != 0
+    cuts = {}
+    for axis, direction in enumerate('xyz'):
+        other_axes = tuple(i for i in range(3) if i != axis)
+        occupied = np.flatnonzero(mask.any(axis=other_axes))
+        if occupied.size == 0:
+            occupied = np.arange(mask.shape[axis])
+        ranks = np.linspace(0, len(occupied) - 1, min(7, len(occupied))).round().astype(int)
+        origin, spacing = image.affine[axis, 3], image.affine[axis, axis]
+        cuts[direction] = (origin + spacing * occupied[ranks]).tolist()
+    return cuts
+
+
+class PETReferenceMaskReport(SimpleBeforeAfterRPT):
+    """Compare normalized PET and the template on slices through the final reference mask."""
+
+    def _generate_report(self):
+        contour = nlimage.reorder_img(self.inputs.wm_seg, resample='nearest')
+        empty = not np.any(contour.dataobj)
+        cuts = _occupied_slice_cuts(contour)
+
+        panels = []
+        for background, path, label in (
+            ('template', self.inputs.after, self.inputs.after_label),
+            ('pet', self.inputs.before, self.inputs.before_label),
+        ):
+            panels.append(
+                plot_registration(
+                    nb.load(path),
+                    background,
+                    cuts=cuts,
+                    estimate_brightness=True,
+                    label=f'{label} (empty mask)' if empty else label,
+                    contour=None if empty else contour,
+                    compress=self.inputs.compress_report,
+                )
+            )
+        compose_view(*panels, out_file=self._out_report)
+
+
 class _AtlasROIsReportInputSpec(BaseInterfaceInputSpec):
-    t1w_image = File(exists=True, mandatory=True, desc='Anatomical image resampled to PET space')
+    t1w_image = File(exists=True, mandatory=True, desc='Anatomical or template T1w image')
     petref_image = File(exists=True, mandatory=True, desc='PET reference image')
     segmentation = File(exists=True, mandatory=True, desc='Atlas segmentation in PET space')
     dseg_tsv = File(exists=True, mandatory=True, desc='Atlas label lookup table')
     atlas_name = Str(desc='Atlas name used for labeling')
+    template_space = Str(desc='Shared template space of the normalized PET and atlas')
 
 
 class _AtlasROIsReportOutputSpec(TraitedSpec):
@@ -545,28 +660,35 @@ class AtlasROIsReport(SimpleInterface):
         matplotlib.use('Agg', force=True)
         from matplotlib import cm
         from matplotlib import pyplot as plt
-        from matplotlib.colors import ListedColormap
+        from matplotlib.colors import ListedColormap, is_color_like, to_rgba
         from matplotlib.patches import Patch
 
         atlas_labels = pd.read_csv(self.inputs.dseg_tsv, sep='\t')
-        label_ids = [int(idx) for idx in atlas_labels.iloc[:, 0].tolist()]
-        label_names = (
-            atlas_labels.iloc[:, 1].tolist() if len(atlas_labels.columns) > 1 else label_ids
-        )
+        label_ids = atlas_labels.get('index', atlas_labels.iloc[:, 0]).astype(int)
+        if 'name' in atlas_labels:
+            label_names = atlas_labels['name']
+        else:
+            label_names = atlas_labels.iloc[:, 1] if len(atlas_labels.columns) > 1 else label_ids
         label_lookup = dict(zip(label_ids, map(str, label_names), strict=False))
+        template_view = isdefined(self.inputs.template_space)
+        supplied_colors = (
+            dict(zip(label_ids, atlas_labels['color'], strict=True))
+            if template_view and 'color' in atlas_labels
+            else {}
+        )
 
         t1w_img = nb.load(self.inputs.t1w_image)
         pet_img = nb.load(self.inputs.petref_image)
         seg_img = nb.load(self.inputs.segmentation)
 
-        seg_data = np.rint(seg_img.get_fdata()).astype(int)
-        present_labels = [
-            label for label in sorted(np.unique(seg_data)) if label in label_lookup and label != 0
-        ]
-
-        overlay_data = np.zeros(seg_data.shape, dtype='int32')
-        for idx, label in enumerate(present_labels, start=1):
-            overlay_data[seg_data == label] = idx
+        seg_data = np.asanyarray(seg_img.dataobj)
+        if np.issubdtype(seg_data.dtype, np.floating):
+            seg_data = np.rint(seg_data)
+        unique_labels, inverse = np.unique(seg_data, return_inverse=True)
+        present_labels = [int(i) for i in unique_labels if i != 0 and i in label_lookup]
+        color_indices = {label: i for i, label in enumerate(present_labels, start=1)}
+        lookup = np.array([color_indices.get(i, 0) for i in unique_labels], dtype='int32')
+        overlay_data = lookup[inverse].reshape(seg_img.shape)
         overlay_img = nb.Nifti1Image(overlay_data, seg_img.affine, seg_img.header)
 
         muting_cycle = 2
@@ -582,7 +704,10 @@ class AtlasROIsReport(SimpleInterface):
             rgba = color_map(base_idx)
             if idx % muting_cycle:
                 rgba = _blend_with_white(rgba)
-            rgba_colors.append((*rgba[:3], 0.7))
+            supplied = supplied_colors.get(label)
+            if isinstance(supplied, str) and is_color_like(supplied):
+                rgba = to_rgba(supplied)
+            rgba_colors.append((*rgba[:3], 0.72))
             legend_handles.append(
                 Patch(
                     facecolor=rgba[:3],
@@ -592,19 +717,33 @@ class AtlasROIsReport(SimpleInterface):
             )
         cmap = ListedColormap(rgba_colors)
 
-        if overlay_data.any():
-            mask_img = nlimage.new_img_like(seg_img, (overlay_data > 0).astype(np.uint8))
+        t1_label, pet_label = 'T1w', 'PET'
+        if template_view:
+            # Both backgrounds and the final PET-grid atlas share template world coordinates,
+            # even when their voxel grids differ (e.g., res-native).
+            overlay_img = nlimage.reorder_img(overlay_img, resample='nearest', copy_header=True)
+            cuts = _occupied_slice_cuts(overlay_img)
+            atlas = self.inputs.atlas_name if isdefined(self.inputs.atlas_name) else 'Atlas'
+            if not present_labels:
+                atlas += ' (no atlas labels on PET grid)'
+            t1_label = f'{atlas} on {self.inputs.template_space} T1w'
+            pet_label = f'{atlas} on Normalized PET'
         else:
-            mask_img = nlimage.threshold_img(t1w_img, 1e-3)
-        cuts = cuts_from_bbox(mask_img, cuts=7)
+            mask_img = (
+                nlimage.new_img_like(seg_img, (overlay_data > 0).astype(np.uint8))
+                if present_labels
+                else nlimage.threshold_img(t1w_img, 1e-3)
+            )
+            cuts = cuts_from_bbox(mask_img, cuts=7)
 
         overlay_params = {
             'image': overlay_img,
             'params': {
                 'cmap': cmap,
-                'alpha': 1.0,
                 'vmin': 0,
                 'vmax': len(rgba_colors) - 1,
+                'resampling_interpolation': 'nearest',
+                'interpolation': 'nearest',
             },
         }
 
@@ -613,9 +752,9 @@ class AtlasROIsReport(SimpleInterface):
             'atlas-t1',
             cuts=cuts,
             estimate_brightness=True,
-            label='T1w',
-            dismiss_affine=True,
-            overlays=[overlay_params],
+            label=t1_label,
+            dismiss_affine=not template_view,
+            overlays=[overlay_params] if present_labels else [],
         )
 
         pet_svgs = _plot_registration_with_overlays(
@@ -623,9 +762,9 @@ class AtlasROIsReport(SimpleInterface):
             'atlas-pet',
             cuts=cuts,
             estimate_brightness=True,
-            label='PET',
-            dismiss_affine=True,
-            overlays=[overlay_params],
+            label=pet_label,
+            dismiss_affine=not template_view,
+            overlays=[overlay_params] if present_labels else [],
         )
 
         legend_svg = None
@@ -647,56 +786,19 @@ class AtlasROIsReport(SimpleInterface):
             buf.seek(0)
             legend_svg = svgt.fromstring(buf.getvalue())
 
-        overlay_file = os.path.join(runtime.cwd, 'atlas_rois_overlay.svg')
-        compose_view(pet_svgs, t1_svgs, out_file=overlay_file)
-
-        with open(overlay_file) as fobj:
-            overlay_text = fobj.read()
-
-        def _extract_dims_from_text(svg_text):
-            viewbox_match = re.search(r'viewBox="([^"]+)"', svg_text)
-            if viewbox_match:
-                _, _, width_box, height_box = viewbox_match.group(1).split()
-                return float(width_box), float(height_box)
-            height_match = re.search(r'height="([^"]+)"', svg_text)
-            width_match = re.search(r'width="([^"]+)"', svg_text)
-            width_val = float(width_match.group(1).replace('px', '')) if width_match else 0.0
-            height_val = float(height_match.group(1).replace('px', '')) if height_match else 0.0
-            return width_val, height_val
-
-        width, height = _extract_dims_from_text(overlay_text)
-        total_height = height
-
-        if legend_svg:
-            legend_text = legend_svg.to_str()
-            if isinstance(legend_text, (bytes, bytearray)):
-                legend_text = legend_text.decode('utf-8')
-            legend_text = legend_text.split('\n', 1)[-1]
-            inner_match = re.search(r'<svg[^>]*>(.*)</svg>', legend_text, re.DOTALL)
-            legend_body = inner_match.group(1) if inner_match else legend_text
-            legend_width, legend_height = _extract_dims_from_text(legend_text)
-            scale = width / legend_width if legend_width else 1.0
-            legend_group = f'<g transform="translate(0,{height}) scale({scale})">{legend_body}</g>'
-            total_height += legend_height * scale
-            overlay_text = overlay_text.replace('</svg>', f'{legend_group}</svg>')
-
-        overlay_text = re.sub(
-            r'(viewBox="0 0 [^"]+ )([0-9.]+)(")',
-            lambda m: f'{m.group(1)}{total_height}{m.group(3)}',
-            overlay_text,
-            count=1,
-        )
-        overlay_text = re.sub(
-            r'(height=")([^"]+)(")',
-            lambda m: f'{m.group(1)}{total_height}{m.group(3)}',
-            overlay_text,
-            count=1,
-        )
-
         out_file = os.path.join(runtime.cwd, 'atlas_rois.svg')
-        with open(out_file, 'w') as fobj:
-            fobj.write(overlay_text)
-        os.unlink(overlay_file)
+        background, foreground = (t1_svgs, pet_svgs) if template_view else (pet_svgs, t1_svgs)
+        compose_view(background, foreground, out_file=out_file)
+        if legend_svg:
+            overlay_svg = svgt.fromfile(out_file)
+            _, _, width, height = map(float, overlay_svg.root.get('viewBox').split())
+            _, _, leg_width, leg_height = map(float, legend_svg.root.get('viewBox').split())
+            scale = width / leg_width
+            legend = legend_svg.getroot()
+            legend.moveto(0, height, scale_x=scale)
+            overlay_svg.append(legend)
+            overlay_svg.root.set('viewBox', f'0 0 {width} {height + leg_height * scale}')
+            overlay_svg.save(out_file)
 
         self._results['out_file'] = out_file
         return runtime

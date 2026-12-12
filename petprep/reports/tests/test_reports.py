@@ -18,6 +18,82 @@ data_dir = data.load('tests')
 pet_source = data_dir / 'work' / 'reportlets' / 'petprep' / 'sub-01' / 'pet'
 
 
+@pytest.mark.parametrize('bootstrap_file', ['reports-spec.yml', 'reports-spec-pet.yml'])
+def test_pet_normalization_report_ignores_sidecar(tmp_path, bootstrap_file):
+    """Render the normalization SVG without treating its JSON sidecar as a figure."""
+    figures = tmp_path / 'sub-01' / 'figures'
+    figures.mkdir(parents=True)
+    stem = 'sub-01_ses-01_space-MNI152NLin2009cAsym_res-1_desc-petnorm_pet'
+    (figures / f'{stem}.svg').write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<rect width="10" height="10" /></svg>'
+    )
+    sidecar = figures / f'{stem}.json'
+    metadata = '{"Description": "registration-sidecar"}'
+    sidecar.write_text(metadata)
+
+    error = core.run_reports(
+        tmp_path,
+        '01',
+        'fake_uuid',
+        bootstrap_file=data.load(bootstrap_file),
+        out_filename='test-report.html',
+        subject='01',
+        session='01',
+    )
+
+    assert error is None
+    report = (tmp_path / 'test-report.html').read_text()
+    assert f'{stem}.svg' in report
+    assert 'PET to template normalization' in report
+    assert 'registration-sidecar' not in report
+    assert sidecar.read_text() == metadata
+
+
+@pytest.mark.parametrize(
+    ('bootstrap_file', 'filters'),
+    [
+        ('reports-spec.yml', {'subject': '01'}),
+        ('reports-spec-pet.yml', {'subject': '01', 'session': '01'}),
+    ],
+)
+def test_pet_only_figure_resolutions(tmp_path, bootstrap_file, filters):
+    """Render native and numbered PET atlas and reference-mask figures together."""
+    figures = tmp_path / 'sub-01' / 'figures'
+    figures.mkdir(parents=True)
+    space = 'MNI152NLin2009cAsym'
+    expected = []
+    for entity in ['', '_res-2']:
+        for suffix in ['desc-templateatlas_seg-gtm', 'label-cerebellum_desc-templateref']:
+            filename = f'sub-01_ses-01_space-{space}{entity}_{suffix}_pet.svg'
+            (figures / filename).write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+            expected.append(filename)
+
+    report_file = tmp_path / 'test-report.html'
+    error = core.run_reports(
+        tmp_path,
+        '01',
+        'test',
+        bootstrap_file=data.load(bootstrap_file),
+        out_filename=report_file.name,
+        **filters,
+    )
+    assert error is None
+
+    report = html.fromstring(report_file.read_bytes())
+    objects = report.xpath('//object[@type="image/svg+xml"]')
+    assert sorted(Path(obj.get('data')).name for obj in objects) == sorted(expected)
+    for obj in objects:
+        filename = Path(obj.get('data')).name
+        caption = obj.xpath('string(../preceding-sibling::p[1])')
+        assert space in caption
+        if 'templateref' in filename:
+            assert 'cerebellum' in caption
+        link = obj.xpath('../following-sibling::small[1]/a')[0]
+        assert link.get('href') == obj.get('data')
+        assert Path(link.text).name == filename
+
+
 @pytest.mark.skipif(shutil.which('pandoc') is None, reason='HTML citations require pandoc')
 def test_report_cites_petprep(minimal_bids, tmp_path):
     with mock_config(bids_dir=minimal_bids):

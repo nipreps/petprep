@@ -896,7 +896,10 @@ def init_pet_fit_wf(
             (val_pet, pet_hmc_wf, [
                 ('out_file', 'inputnode.pet_file'),
             ]),
-            (pet_hmc_wf, ds_hmc_wf, [('outputnode.xforms', 'inputnode.xforms')]),
+            (pet_hmc_wf, ds_hmc_wf, [
+                ('outputnode.xforms', 'inputnode.xforms'),
+                ('outputnode.motion_metadata', 'inputnode.motion_metadata'),
+            ]),
             (ds_hmc_wf, hmc_buffer, [('outputnode.xforms', 'hmc_xforms')]),
             (pet_hmc_wf, ds_petref_wf, [('outputnode.petref', 'inputnode.petref')]),
         ])  # fmt:skip

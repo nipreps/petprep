@@ -29,8 +29,8 @@ _wlog = logging.getLogger('py.warnings')
 _wlog.addHandler(logging.NullHandler())
 
 
-def _warn(message, category=None, stacklevel=1, source=None):
-    """Redefine the warning function."""
+def _warn(message, category=None, stacklevel=1, source=None, *, skip_file_prefixes=()):
+    """Log warnings without using the caller-location arguments of warnings.warn."""
     if category is not None:
         category = type(category).__name__
         category = category.replace('type', 'WARNING')

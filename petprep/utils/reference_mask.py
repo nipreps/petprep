@@ -5,6 +5,11 @@ from scipy.ndimage import gaussian_filter
 from skimage.morphology import ball, binary_dilation, binary_erosion
 
 
+def reference_mask_segmentation_name(segmentation: str) -> str:
+    """Return the preset configuration key for a CLI segmentation name."""
+    return 'wm' if segmentation == 'wmparc' else segmentation
+
+
 def generate_reference_region(
     seg_img: nib.Nifti1Image,
     config: dict,
@@ -69,7 +74,7 @@ def generate_reference_region(
         mask[exclude] = 0
 
     # Step 4: Optional smoothing + volume constraint
-    if 'smooth_fwhm_mm' in config and 'target_volume_ml' in config:
+    if 'smooth_fwhm_mm' in config and 'target_volume_ml' in config and mask.any():
         sigma = config['smooth_fwhm_mm'] / (2.3548 * zooms[0])  # approximate sigma from FWHM
         smoothed = gaussian_filter(mask.astype(np.float32), sigma=sigma)
 
