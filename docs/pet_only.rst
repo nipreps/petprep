@@ -390,9 +390,20 @@ such as ``cerebellum`` or ``thalamus``, PETPrep fetches the template's
 
 PETPrep applies the preset on the atlas grid, then samples the binary mask
 onto the PET grid with nearest-neighbor interpolation. It writes the mask,
-its volume on the PET output grid, and one
-reference TAC per acquisition and output space under ``pet/``. The reference
-TAC uses the same frame timing and sampling-support rule as the regional TACs.
+its volume on the PET output grid, and one reference TAC per acquisition and
+output space under ``pet/``. The reference TAC uses the same frame timing and
+sampling-support rule as the regional TACs.
+
+Reference filenames use ``label-<name>``. The JSON sidecars record the source
+atlas. For example, ``--seg wmparc --ref-mask-name semiovale`` writes two pairs
+of TAC and volume tables.
+
+* Atlas regions use ``desc-preproc_seg-wmparc_tacs.tsv`` and ``seg-wmparc_morph.tsv``.
+* The reference region uses ``label-semiovale_desc-preproc_tacs.tsv`` and
+  ``label-semiovale_desc-ref_morph.tsv``.
+
+Use distinct reference names to keep different custom masks for the same
+acquisition, output space and resolution.
 
 In the participant HTML report, open **Template-space reference mask** in the
 PET section to inspect the mask used for the TAC. Hover over the image to

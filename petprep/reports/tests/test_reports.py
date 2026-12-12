@@ -64,8 +64,8 @@ def test_pet_only_figure_resolutions(tmp_path, bootstrap_file, filters):
     space = 'MNI152NLin2009cAsym'
     expected = []
     for entity in ['', '_res-2']:
-        for suffix in ['desc-templateatlas', 'label-cerebellum_desc-templateref']:
-            filename = f'sub-01_ses-01_space-{space}{entity}_{suffix}_seg-gtm_pet.svg'
+        for suffix in ['desc-templateatlas_seg-gtm', 'label-cerebellum_desc-templateref']:
+            filename = f'sub-01_ses-01_space-{space}{entity}_{suffix}_pet.svg'
             (figures / filename).write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
             expected.append(filename)
 

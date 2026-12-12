@@ -891,12 +891,12 @@ def test_pet_only_reference_region_derivatives(
     out = config.execution.petprep_dir / 'sub-01' / 'ses-02' / 'pet'
     target_prefix = f'sub-01_ses-02_trc-FDG_run-1_space-{template}_res-2'
     prefix = f'{target_prefix}_label-{region}'
-    mask = nb.load(out / f'{prefix}_desc-ref_seg-{segmentation}_mask.nii.gz')
+    mask = nb.load(out / f'{prefix}_desc-ref_mask.nii.gz')
     np.testing.assert_array_equal(mask.get_fdata(), expected)
     np.testing.assert_allclose(mask.affine, grid)
-    morph = pd.read_csv(out / f'{prefix}_desc-ref_seg-{segmentation}_morph.tsv', sep='\t')
+    morph = pd.read_csv(out / f'{prefix}_desc-ref_morph.tsv', sep='\t')
     assert morph['volume-mm3'].tolist() == [8 * expected.sum()]
-    tac = out / f'{prefix}_desc-preproc_seg-{segmentation}_tacs.tsv'
+    tac = out / f'{prefix}_desc-preproc_tacs.tsv'
     curves = pd.read_csv(tac, sep='\t')
     assert list(curves.columns) == ['frame_start', 'frame_end', region]
     np.testing.assert_array_equal(curves['frame_start'], [0, 10, 40])
@@ -905,18 +905,27 @@ def test_pet_only_reference_region_derivatives(
     sidecar = json.loads(tac.with_suffix('.json').read_text())
     assert sidecar['Units'] == 'Bq/mL'
     assert sidecar['ReferenceMaskSubjectSpecific'] is False
-    morph_sidecar = out / f'{prefix}_desc-ref_seg-{segmentation}_morph.json'
+    morph_sidecar = out / f'{prefix}_desc-ref_morph.json'
     assert json.loads(morph_sidecar.read_text())['SubjectSpecific'] is False
+    assert sidecar['Atlas'] == segmentation
     assert sidecar['ReferenceRegion'] == region
     assert sidecar['MeasurementSpace'] == template
     if auxiliary:
         assert sidecar['Resources'][auxiliary]['Filename'] == Path(aux_file).name
     else:
         assert sidecar['ReferenceMaskDefinition'] == {'refmask_indices': list(indices)}
-    assert len(list(out.glob('*_tacs.tsv'))) == 2  # Regional and reference TACs coexist.
+    # Each TAC must have a matching morph identified by either label or seg.
+    assert set(out.glob('*_tacs.tsv')) == {
+        tac,
+        out / f'{target_prefix}_desc-preproc_seg-{segmentation}_tacs.tsv',
+    }
+    assert set(out.glob('*_morph.tsv')) == {
+        out / f'{prefix}_desc-ref_morph.tsv',
+        out / f'{target_prefix}_seg-{segmentation}_morph.tsv',
+    }
 
     figures = config.execution.petprep_dir / 'sub-01' / 'figures'
-    overlay = figures / f'{prefix}_desc-templateref_seg-{segmentation}_pet.svg'
+    overlay = figures / f'{prefix}_desc-templateref_pet.svg'
     (normalization,) = figures.glob('*_desc-petnorm_pet.svg')
     assert overlay.is_file()
     overlay_inputs = next(node for node in graph if node.name == 'refmask_overlay').result.inputs

@@ -469,12 +469,13 @@ def init_pet_only_refmask_wf(*, pet_file, reference, metadata, name='pet_refmask
     morph = _function(mask_to_stats, ['mask_file', 'mask_name'], ['out_file'], 'make_morphtsv')
     morph.inputs.mask_name = region
     tacs = init_pet_tacs_wf(name='pet_ref_tacs_wf', resample_to_segmentation=False)
+    # Match the anatomical workflow. The label identifies the reference region,
+    # and the sidecars record the atlas used to define it.
     entities = {
         'space': space,
         'resolution': spec.get('res', 1),
-        'seg': seg,
         'label': region,
-        'allowed_entities': ('seg',),
+        'allowed_entities': ('label',),
     }
     ds_mask = _sink(
         pet_file,
@@ -690,8 +691,7 @@ def init_pet_only_target_wf(
             space=space,
             resolution=resolution,
             label=config.workflow.ref_mask_name,
-            seg=config.workflow.seg,
-            allowed_entities=('seg',),
+            allowed_entities=('label',),
             desc='templateref',
             suffix='pet',
         )
