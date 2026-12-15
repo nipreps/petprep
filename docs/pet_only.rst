@@ -221,10 +221,10 @@ Template registration
 
 The new ``init_pet_template_reg_wf`` follows CATNIP's registration strategy:
 
-* Intensity center-of-mass initialization is always attempted. Header
-  initialization is attempted when the physical bounding boxes of the PET and
-  template overlap. Principal-axis initialization is attempted when both images
-  have identifiable axes.
+* PETPrep always tries intensity center-of-mass initialization. It also tries
+  header initialization when the PET field of view contains at least one voxel
+  center from the original template brain mask. Principal-axis initialization
+  requires identifiable axes in both images.
 * ANTs rigid, affine, then SyN stages with mutual information, a four-level
   pyramid, winsorization, and no histogram matching.
 * Candidate comparison on the fixed template brain mask, with the highest MI
@@ -235,10 +235,16 @@ The new ``init_pet_template_reg_wf`` follows CATNIP's registration strategy:
   voxel geometry. The extra margin retains background around the cortical
   boundary. Rigid and affine registration remain unmasked.
 
-This draft fails if an ANTs candidate fails. CATNIP's candidate recovery,
-affine plausibility gates, and more extensive QC have not yet been ported.
-The registration overlay and candidate scores support inspection; similarity
-scores alone do not establish anatomical accuracy.
+Even with initial overlap, registration can lose all usable samples.
+If ANTs reports that all samples mapped outside the moving image or that the
+joint probability distribution summed to zero, PETPrep excludes that initialization
+and scores the remaining candidates. The ``desc-registration_pet.json`` report
+records the reason in ``Error`` and a null ``MutualInformation`` for the failed
+candidate. Other ANTs errors stop the workflow, as does a lack of usable candidates.
+
+Inspect the registration overlay alongside the candidate scores. Similarity
+scores alone do not establish anatomical accuracy. PETPrep does not yet check
+the plausibility of the affine transform.
 
 The PET-only default uses more conservative nonlinear settings:
 

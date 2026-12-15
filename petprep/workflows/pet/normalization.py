@@ -1,10 +1,10 @@
 """Direct PET-to-template ANTs registration, following CATNIP's candidate strategy."""
 
 from nipype.interfaces import utility as niu
-from nipype.interfaces.ants import Registration
 from nipype.pipeline import engine as pe
 from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
+from ...interfaces.registration import PETTemplateRegistration
 from ...utils.pet_registration import (
     REGISTRATION_MASK_DILATION_MM,
     registration_initializations,
@@ -69,10 +69,11 @@ def registration_description(template=None, specification=None, *, reused=False,
         f'The PET reference was registered directly to {target} using {method} with '
         "mutual information. Following Granville Matheson's CATNIP strategy, registration was "
         'initialized from centers of mass and, when identifiable, principal axes. '
-        'Image headers provided an additional initialization when the physical bounding boxes '
-        'of the images overlapped. '
-        'The candidate with the highest mutual information within the template brain mask '
-        'was selected. Rigid and affine registration used the full image. The SyN metric '
+        'Image headers provided an additional initialization when the PET field of view '
+        'overlapped the template brain mask. '
+        'Among registrations with a usable warped reference, the candidate with the highest '
+        'mutual information within the template brain mask was selected. '
+        'Rigid and affine registration used the full image. The SyN metric '
         f'was restricted to the template brain mask dilated by {REGISTRATION_MASK_DILATION_MM:g} '
         'mm. SyN used a total-field smoothing variance of 0.5 in voxel units. Optimization '
         'used shrink factors of 8, 4, and 2 with image smoothing of 3, 2, and 1 mm, '
@@ -94,9 +95,9 @@ def init_pet_template_reg_wf(
     conservative nonlinear regularization and spatial scales, without
     histogram matching. Only SyN is restricted to a template brain mask dilated
     by 5 mm. The original mask is used for initialization and candidate comparison.
-    Disjoint physical bounding boxes rule out header initialization, and
-    indeterminate principal axes are omitted. An ANTs error in any attempted
-    candidate still stops the workflow. Affine plausibility gates are not yet implemented.
+    Header initialization requires overlap with the template brain mask, and
+    indeterminate principal axes are omitted. Candidates that lose metric overlap
+    are excluded from selection. At least one usable registration is required.
     """
     workflow = Workflow(name=name)
     workflow.__desc__ = registration_description(template, specification, sloppy=sloppy)
@@ -127,7 +128,7 @@ def init_pet_template_reg_wf(
     )
     dilate_mask.inputs.radius_mm = REGISTRATION_MASK_DILATION_MM
     register = pe.MapNode(
-        Registration(
+        PETTemplateRegistration(
             num_threads=omp_nthreads,
             verbose=True,
             terminal_output='allatonce',
@@ -148,6 +149,7 @@ def init_pet_template_reg_wf(
                 'forward',
                 'inverse',
                 'names',
+                'errors',
             ],
             output_names=['forward', 'inverse', 'warped', 'report'],
         ),
@@ -168,6 +170,7 @@ def init_pet_template_reg_wf(
                     ('composite_transform', 'forward'),
                     ('inverse_composite_transform', 'inverse'),
                     ('warped_image', 'warped_images'),
+                    ('error', 'errors'),
                 ],
             ),
             (

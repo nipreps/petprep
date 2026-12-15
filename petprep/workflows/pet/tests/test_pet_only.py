@@ -15,6 +15,7 @@ from petprep.cli.parser import parse_args
 from petprep.interfaces import DerivativesDataSink
 from petprep.interfaces.motion import MotionPlot
 from petprep.interfaces.pet_only import PETOnlyDataSink
+from petprep.interfaces.registration import PETTemplateRegistration
 from petprep.interfaces.tacs import ExtractTACs
 from petprep.tests.test_config import _reset_config
 from petprep.utils import atlas
@@ -851,8 +852,8 @@ def test_pet_only_reference_region_derivatives(
         resampling_cache={'pet': source, 'support': support_file},
     )
     assert (
-        f'PET Stage 6: Generating {region} reference mask from {segmentation} in {template} (res-2)'
-        in caplog.messages
+        f'PET Stage 6: Generating {region} reference mask from {segmentation} '
+        f'in {template} (res-2)' in caplog.messages
     )
     methods = wf.visit_desc()
     assert segmentation in methods
@@ -1272,6 +1273,79 @@ def registration_phantom():
     # An off-center feature distinguishes rotations of the ellipsoid.
     data += 0.7 * np.exp(-(((x - 38) / 7) ** 2 + ((y - 23) / 8) ** 2 + ((z - 34) / 9) ** 2))
     return data
+
+
+def test_registration_recovers_from_failed_header(tmp_path, monkeypatch):
+    """Keep the COM outputs aligned when the first MapNode candidate loses overlap."""
+    from nipype.interfaces.ants import Registration
+
+    def run_registration(self, runtime):
+        runtime.cmdline = self.cmdline
+        runtime.success_codes = (0,)
+        runtime.stderr = ''
+        if Path(self.inputs.initial_moving_transform[0]).stem == 'header':
+            prefix = 'Description: ITK ERROR: MattesMutualInformationImageToImageMetricv4(0x1): '
+            runtime.stdout = (
+                f'{prefix}All samples map outside moving image buffer. '
+                'The images do not sufficiently overlap.\n'
+                f'{prefix}Joint PDF summed to zero'
+            )
+            runtime.returncode = 1
+        else:
+            runtime.stdout = ''
+            runtime.returncode = 0
+            Path('pet2template_Composite.h5').touch()
+            Path('pet2template_InverseComposite.h5').touch()
+            shutil.copyfile(self.inputs.fixed_image[0], 'warped.nii.gz')
+        return runtime
+
+    monkeypatch.setattr(Registration, '_run_interface', run_registration)
+    # Equal Y and Z variances omit the principal-axis candidate.
+    data = np.indices((7, 7, 7))[0].astype('float32') + 1
+    image = tmp_path / 'image.nii.gz'
+    mask = tmp_path / 'mask.nii.gz'
+    nb.Nifti1Image(data, np.eye(4)).to_filename(image)
+    nb.Nifti1Image(np.ones_like(data), np.eye(4)).to_filename(mask)
+    workflow = init_pet_template_reg_wf()
+    workflow.base_dir = str(tmp_path)
+    workflow.config['execution']['remove_unnecessary_outputs'] = True
+    workflow.config['execution']['crashdump_dir'] = str(tmp_path)
+    workflow.inputs.inputnode.petref = str(image)
+    workflow.inputs.inputnode.template = str(image)
+    workflow.inputs.inputnode.template_mask = str(mask)
+    graph = workflow.run(plugin='Linear')
+    selected = next(node for node in graph.nodes if node.name == 'select').result.outputs
+    report = json.loads(Path(selected.report).read_text())
+    header, com = report['Candidates']
+    assert header['Initialization'] == 'header'
+    assert header['MutualInformation'] is None
+    assert 'All samples map outside moving image buffer' in header['Error']
+    assert report['SelectedInitialization'] == com['Initialization'] == 'com'
+    assert com['MutualInformation'] > 0
+    for path in (selected.forward, selected.inverse, selected.warped):
+        assert Path(path).parent.name == '_register1'
+        assert Path(path).is_file()
+
+
+def test_registration_only_recovers_metric_failures(tmp_path, monkeypatch):
+    """Keep normal output validation for unrelated errors and killed processes."""
+    from nipype.interfaces.base import Bunch
+
+    monkeypatch.chdir(tmp_path)
+    init = tmp_path / 'com.tfm'
+    init.touch()
+    registration = PETTemplateRegistration(
+        initial_moving_transform=[str(init)], write_composite_transform=True
+    )
+    error = 'ITK ERROR: MattesMutualInformationImageToImageMetricv4: Joint PDF summed to zero'
+    runtime = Bunch(stdout='', stderr=error, returncode=0, success_codes=(0,))
+    assert registration.aggregate_outputs(runtime).error == 'Joint PDF summed to zero'
+
+    for code, stderr in [(1, ''), (1, error + '\nITK ERROR: Cannot write output'), (137, error)]:
+        runtime = Bunch(stdout='', stderr=stderr, returncode=code, success_codes=(0,))
+        with pytest.raises(FileNotFoundError, match='composite_transform'):
+            registration.aggregate_outputs(runtime)
+        assert runtime.success_codes == (0,)
 
 
 @pytest.mark.skipif(shutil.which('antsRegistration') is None, reason='ANTs is required')

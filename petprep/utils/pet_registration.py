@@ -88,13 +88,13 @@ def _axes(covariance):
     return vectors
 
 
-def _world_bounds(image):
-    """Return world-axis bounds of the field of view, including voxel edges."""
-    from itertools import product
-
-    corners = list(product(*[(-0.5, size - 0.5) for size in image.shape]))
-    world = nb.affines.apply_affine(image.affine, corners)
-    return world.min(axis=0), world.max(axis=0)
+def _mask_overlaps_image(mask, image):
+    """Check whether the image covers any template brain voxel centers."""
+    # Image boxes can intersect entirely in background. Test the actual mask
+    # in PET voxel coordinates, including oblique and flipped acquisitions.
+    mask_to_image = np.linalg.solve(image.affine, mask.affine)
+    voxels = nb.affines.apply_affine(mask_to_image, np.argwhere(mask.get_fdata() > 0))
+    return np.any(np.all((voxels >= -0.5) & (voxels < np.array(image.shape) - 0.5), axis=1))
 
 
 def registration_initializations(fixed_image, moving_image, fixed_mask):
@@ -105,7 +105,7 @@ def registration_initializations(fixed_image, moving_image, fixed_mask):
     import nibabel as nb
     import numpy as np
 
-    from petprep.utils.pet_registration import _axes, _moments, _world_bounds
+    from petprep.utils.pet_registration import _axes, _mask_overlaps_image, _moments
 
     fixed, moving, mask = (nb.load(path) for path in (fixed_image, moving_image, fixed_mask))
     if fixed.shape != mask.shape or not np.allclose(fixed.affine, mask.affine):
@@ -114,10 +114,7 @@ def registration_initializations(fixed_image, moving_image, fixed_mask):
     moving_center, moving_covariance = _moments(moving)
     shift = moving_center - fixed_center
     candidates = []
-    # Identity cannot sample the moving image if any world-axis intervals are disjoint.
-    fixed_min, fixed_max = _world_bounds(fixed)
-    moving_min, moving_max = _world_bounds(moving)
-    if np.all(fixed_min < moving_max) and np.all(moving_min < fixed_max):
+    if _mask_overlaps_image(mask, moving):
         candidates.append(('header', np.eye(3), np.zeros(3), np.zeros(3)))
     candidates.append(('com', np.eye(3), shift, fixed_center))
     fixed_axes, moving_axes = _axes(fixed_covariance), _axes(moving_covariance)
@@ -145,8 +142,10 @@ def registration_initializations(fixed_image, moving_image, fixed_mask):
     return files, names
 
 
-def select_registration(fixed_image, fixed_mask, warped_images, forward, inverse, names):
-    """Compare candidates on one fixed mask; preserve scores and the selected pair."""
+def select_registration(
+    fixed_image, fixed_mask, warped_images, forward, inverse, names, errors=None
+):
+    """Compare successful candidates on one fixed mask and record any failures."""
     import json
     from pathlib import Path
 
@@ -161,8 +160,13 @@ def select_registration(fixed_image, fixed_mask, warped_images, forward, inverse
     fixed_data = fixed.get_fdata()[mask]
     if not fixed_data.size or not np.isfinite(fixed_data).all() or np.ptp(fixed_data) == 0:
         raise ValueError('The scoring mask must contain finite, varying fixed intensities.')
+    if errors is None:
+        errors = [''] * len(names)
     records = []
-    for name, path in zip(names, warped_images, strict=True):
+    for name, path, error in zip(names, warped_images, errors, strict=True):
+        if error:
+            records.append({'Initialization': name, 'MutualInformation': None, 'Error': error})
+            continue
         image = nb.load(path)
         if image.shape != fixed.shape or not np.allclose(image.affine, fixed.affine):
             raise ValueError('Registration candidates must be evaluated on the same fixed grid.')
@@ -179,7 +183,13 @@ def select_registration(fixed_image, fixed_mask, warped_images, forward, inverse
         records.append({'Initialization': name, 'MutualInformation': score})
     eligible = [i for i, row in enumerate(records) if row['MutualInformation'] is not None]
     if not eligible:
-        raise ValueError('No registration candidate produced a usable warped reference.')
+        reasons = ', '.join(
+            f'{row["Initialization"]} ({row.get("Error", "unusable warped reference")})'
+            for row in records
+        )
+        raise ValueError(
+            f'No registration candidate produced a usable warped reference. {reasons}'
+        )
     selected = max(eligible, key=lambda i: records[i]['MutualInformation'])
     report = Path.cwd() / 'registration.json'
     report.write_text(

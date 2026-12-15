@@ -59,6 +59,20 @@ def test_omit_indeterminate_axes(tmp_path, monkeypatch, points):
     assert names == ['header', 'com']
 
 
+def test_omit_header_when_only_background_overlaps(tmp_path, monkeypatch):
+    """The PET covers a corner of the template but none of its brain mask."""
+    monkeypatch.chdir(tmp_path)
+    x, y, z = np.indices((11, 11, 11)) - 5
+    data = (x / 2) ** 2 + (y / 3) ** 2 + (z / 4) ** 2 <= 1
+    fixed = _save(tmp_path / 'fixed.nii', data)
+    affine = np.diag([-1.0, 1.0, 1.0, 1.0])
+    affine[:3, 3] = [10, 8, -8]
+    moving = _save(tmp_path / 'moving.nii', data, affine)
+    _, names = registration_initializations(fixed, moving, fixed)
+    assert names == ['com', 'principalaxes']
+    assert not (tmp_path / 'header.tfm').exists()
+
+
 @pytest.mark.parametrize(
     ('moving_data', 'message'),
     [
@@ -136,3 +150,12 @@ def test_invalid_registration_candidates(tmp_path):
         select_registration(fixed, mask, [wrong_grid], ['fwd'], ['inv'], ['header'])
     with pytest.raises(ValueError, match='No registration candidate'):
         select_registration(fixed, mask, [mask], ['fwd'], ['inv'], ['header'])
+
+
+def test_all_initializations_failed(tmp_path):
+    fixed = _save(tmp_path / 'fixed.nii', np.arange(8).reshape((2,) * 3))
+    errors = ['All samples map outside moving image buffer', 'Joint PDF summed to zero']
+    with pytest.raises(ValueError, match='No registration candidate.*header.*com.*Joint PDF'):
+        select_registration(
+            fixed, fixed, [None] * 2, [None] * 2, [None] * 2, ['header', 'com'], errors
+        )
