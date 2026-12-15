@@ -88,15 +88,34 @@ def _axes(covariance):
     return vectors
 
 
+def _fields_of_view_overlap(fixed, moving):
+    """Test the two voxel-edge boxes in world space, including oblique grids."""
+    from itertools import combinations
+
+    centers = []
+    edges = []
+    for image in (fixed, moving):
+        half_shape = np.asarray(image.shape) / 2
+        centers.append(nb.affines.apply_affine(image.affine, half_shape - 0.5))
+        edges.extend((image.affine[:3, :3] * half_shape).T)
+
+    # Separating axes are the face normals and cross-products of opposing box edges.
+    axes = np.array([np.cross(a, b) for a, b in combinations(edges, 2)])
+    axes = axes[np.any(axes != 0, axis=1)]
+    radii = np.abs(axes @ np.asarray(edges).T).sum(axis=1)
+    return np.all(np.abs(axes @ (centers[1] - centers[0])) < radii)
+
+
 def registration_initializations(fixed_image, moving_image, fixed_mask):
-    """Write fixed-to-moving ITK transforms; omit indeterminate principal axes."""
+    """Write applicable fixed-to-moving ITK initializations."""
     from itertools import product
+    from logging import getLogger
     from pathlib import Path
 
     import nibabel as nb
     import numpy as np
 
-    from petprep.utils.pet_registration import _axes, _moments
+    from petprep.utils.pet_registration import _axes, _fields_of_view_overlap, _moments
 
     fixed, moving, mask = (nb.load(path) for path in (fixed_image, moving_image, fixed_mask))
     if fixed.shape != mask.shape or not np.allclose(fixed.affine, mask.affine):
@@ -104,10 +123,16 @@ def registration_initializations(fixed_image, moving_image, fixed_mask):
     fixed_center, fixed_covariance = _moments(fixed, mask.get_fdata() > 0)
     moving_center, moving_covariance = _moments(moving)
     shift = moving_center - fixed_center
-    candidates = [
-        ('header', np.eye(3), np.zeros(3), np.zeros(3)),
-        ('com', np.eye(3), shift, fixed_center),
-    ]
+    candidates = []
+    if _fields_of_view_overlap(fixed, moving):
+        candidates.append(('header', np.eye(3), np.zeros(3), np.zeros(3)))
+    else:
+        getLogger('nipype.workflow').info(
+            'Skipping header initialization: %s and %s have disjoint fields of view.',
+            fixed_image,
+            moving_image,
+        )
+    candidates.append(('com', np.eye(3), shift, fixed_center))
     fixed_axes, moving_axes = _axes(fixed_covariance), _axes(moving_covariance)
     if fixed_axes is not None and moving_axes is not None:
         rotations = [(moving_axes * signs) @ fixed_axes.T for signs in product((1, -1), repeat=3)]
@@ -133,7 +158,9 @@ def registration_initializations(fixed_image, moving_image, fixed_mask):
     return files, names
 
 
-def select_registration(fixed_image, fixed_mask, warped_images, forward, inverse, names):
+def select_registration(
+    fixed_image, fixed_mask, warped_images, forward, inverse, names, errors=None
+):
     """Compare candidates on one fixed mask; preserve scores and the selected pair."""
     import json
     from pathlib import Path
@@ -150,24 +177,42 @@ def select_registration(fixed_image, fixed_mask, warped_images, forward, inverse
     if not fixed_data.size or not np.isfinite(fixed_data).all() or np.ptp(fixed_data) == 0:
         raise ValueError('The scoring mask must contain finite, varying fixed intensities.')
     records = []
-    for name, path in zip(names, warped_images, strict=True):
-        image = nb.load(path)
-        if image.shape != fixed.shape or not np.allclose(image.affine, fixed.affine):
-            raise ValueError('Registration candidates must be evaluated on the same fixed grid.')
-        values = image.get_fdata()[mask]
-        score = None
+    if errors is None:
+        errors = [''] * len(names)
+    for name, path, error in zip(names, warped_images, errors, strict=True):
+        record = {'Initialization': name, 'MutualInformation': None}
+        records.append(record)
+        if error:
+            record['Error'] = error
+            continue
+        try:
+            image = nb.load(path)
+            if image.shape != fixed.shape or not np.allclose(image.affine, fixed.affine):
+                record['Error'] = (
+                    'Registration candidates must be evaluated on the same fixed grid.'
+                )
+                continue
+            values = image.get_fdata()[mask]
+        except (nb.filebasedimages.ImageFileError, EOFError, OSError) as exc:
+            record['Error'] = str(exc)
+            continue
         if np.isfinite(values).all() and np.ptp(values) > 0:
             joint, _, _ = np.histogram2d(fixed_data, values, bins=32)
             joint /= joint.sum()
             independent = joint.sum(axis=1)[:, None] * joint.sum(axis=0)[None, :]
             positive = joint > 0
-            score = float(
+            record['MutualInformation'] = float(
                 np.sum(joint[positive] * np.log(joint[positive] / independent[positive]))
             )
-        records.append({'Initialization': name, 'MutualInformation': score})
     eligible = [i for i, row in enumerate(records) if row['MutualInformation'] is not None]
     if not eligible:
-        raise ValueError('No registration candidate produced a usable warped reference.')
+        reasons = '; '.join(
+            f'{r["Initialization"]}: {r.get("Error", "invalid masked intensities")}'
+            for r in records
+        )
+        raise ValueError(
+            f'No registration candidate produced a usable warped reference. {reasons}'
+        )
     selected = max(eligible, key=lambda i: records[i]['MutualInformation'])
     report = Path.cwd() / 'registration.json'
     report.write_text(

@@ -1,7 +1,6 @@
 """Direct PET-to-template ANTs registration, following CATNIP's candidate strategy."""
 
 from nipype.interfaces import utility as niu
-from nipype.interfaces.ants import Registration
 from nipype.pipeline import engine as pe
 from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
@@ -68,9 +67,11 @@ def registration_description(template=None, specification=None, *, reused=False,
     text = (
         f'The PET reference was registered directly to {target} using {method} with '
         "mutual information. Following Granville Matheson's CATNIP strategy, registration was "
-        'initialized from image headers, centers of mass, and, when identifiable, principal axes. '
-        'The candidate with the highest mutual information within the template brain mask '
-        'was selected. Rigid and affine registration used the full image. The SyN metric '
+        'initialized from centers of mass, from headers when the fields of view overlapped, '
+        'and from principal axes when identifiable. '
+        'Among successful candidates, the highest mutual information within the template brain '
+        'mask determined the selected transform. Rigid and affine registration used the full '
+        'image. The SyN metric '
         f'was restricted to the template brain mask dilated by {REGISTRATION_MASK_DILATION_MM:g} '
         'mm. SyN used a total-field smoothing variance of 0.5 in voxel units. Optimization '
         'used shrink factors of 8, 4, and 2 with image smoothing of 3, 2, and 1 mm, '
@@ -83,6 +84,61 @@ def registration_description(template=None, specification=None, *, reused=False,
     return text
 
 
+def run_registration_candidate(
+    fixed_image, moving_image, fixed_image_masks, initial_moving_transform, parameters, num_threads
+):
+    """Return ANTs outputs or a candidate-specific error for the selection node."""
+    from logging import getLogger
+    from pathlib import Path
+
+    from nipype.interfaces.ants import Registration
+
+    registration = Registration(
+        fixed_image=fixed_image,
+        moving_image=moving_image,
+        fixed_image_masks=fixed_image_masks,
+        initial_moving_transform=initial_moving_transform,
+        num_threads=num_threads,
+        verbose=True,
+        terminal_output='allatonce',
+        write_cmdline=True,
+        **parameters,
+    )
+    result = registration.run(ignore_exception=True)
+    runtime = result.runtime
+    traceback = getattr(runtime, 'traceback', '')
+    if runtime.returncode is None:
+        raise RuntimeError(traceback or f'antsRegistration terminated with {runtime.returncode}')
+    # ANTs can exit zero after a metric error, including after writing partial outputs.
+    diagnostic = next(
+        (
+            line.strip()
+            for stream in (runtime.stdout, runtime.stderr)
+            for line in (stream or '').splitlines()
+            if 'ITK ERROR:' in line
+        ),
+        '',
+    )
+    if diagnostic or traceback or runtime.returncode:
+        if not diagnostic:
+            diagnostic = (
+                traceback.strip().splitlines()[-1]
+                if traceback
+                else f'ANTs exit code {runtime.returncode}'
+            )
+        getLogger('nipype.workflow').warning(
+            'Failed %s: %s', Path(initial_moving_transform).stem, diagnostic
+        )
+        return None, None, None, diagnostic
+    outputs = result.outputs
+    return (
+        outputs.composite_transform,
+        outputs.inverse_composite_transform,
+        outputs.warped_image,
+        '',
+    )
+
+
 def init_pet_template_reg_wf(
     *, omp_nthreads=1, sloppy=False, name='pet_template_reg_wf', template=None, specification=None
 ):
@@ -92,9 +148,7 @@ def init_pet_template_reg_wf(
     conservative nonlinear regularization and spatial scales, without
     histogram matching. Only SyN is restricted to a template brain mask dilated
     by 5 mm. The original mask is used for initialization and candidate comparison.
-    Indeterminate principal axes are
-    omitted. Unlike CATNIP's runner, failure of an ANTs candidate fails this
-    draft workflow, and affine plausibility gates are not yet implemented.
+    Only completed candidates with usable warped images enter the comparison.
     """
     workflow = Workflow(name=name)
     workflow.__desc__ = registration_description(template, specification, sloppy=sloppy)
@@ -125,17 +179,30 @@ def init_pet_template_reg_wf(
     )
     dilate_mask.inputs.radius_mm = REGISTRATION_MASK_DILATION_MM
     register = pe.MapNode(
-        Registration(
-            num_threads=omp_nthreads,
-            verbose=True,
-            terminal_output='allatonce',
-            **registration_parameters(sloppy),
+        niu.Function(
+            function=run_registration_candidate,
+            input_names=[
+                'fixed_image',
+                'moving_image',
+                'fixed_image_masks',
+                'initial_moving_transform',
+                'parameters',
+                'num_threads',
+            ],
+            output_names=[
+                'composite_transform',
+                'inverse_composite_transform',
+                'warped_image',
+                'error',
+            ],
         ),
         iterfield=['initial_moving_transform'],
         name='register',
         n_procs=omp_nthreads,
         mem_gb=2,
     )
+    register.inputs.parameters = registration_parameters(sloppy)
+    register.inputs.num_threads = omp_nthreads
     select = pe.Node(
         niu.Function(
             function=select_registration,
@@ -146,6 +213,7 @@ def init_pet_template_reg_wf(
                 'forward',
                 'inverse',
                 'names',
+                'errors',
             ],
             output_names=['forward', 'inverse', 'warped', 'report'],
         ),
@@ -166,6 +234,7 @@ def init_pet_template_reg_wf(
                     ('composite_transform', 'forward'),
                     ('inverse_composite_transform', 'inverse'),
                     ('warped_image', 'warped_images'),
+                    ('error', 'errors'),
                 ],
             ),
             (

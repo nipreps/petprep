@@ -1257,6 +1257,57 @@ def registration_phantom():
     return data
 
 
+@pytest.mark.parametrize('all_fail', [False, True])
+def test_registration_candidate_recovery(tmp_path, monkeypatch, all_fail):
+    from nipype.interfaces.ants import Registration
+
+    def simulate_ants(self, runtime):
+        name = Path(self.inputs.initial_moving_transform[0]).stem
+        runtime.cmdline = 'antsRegistration'
+        runtime.success_codes = (0,)
+        runtime.returncode = int(all_fail or name == 'principalaxes')
+        runtime.stdout = runtime.stderr = ''
+        if name == 'header':
+            # ANTs can report a metric error and leave the composite files missing.
+            runtime.stdout = 'Description: ITK ERROR: All samples map outside moving image buffer.'
+        else:
+            for suffix in ('Composite.h5', 'InverseComposite.h5'):
+                Path('pet2template_' + suffix).write_bytes(b'test transform')
+            shutil.copyfile(self.inputs.fixed_image[0], 'warped.nii.gz')
+        return runtime
+
+    monkeypatch.setattr(Registration, '_run_interface', simulate_ants)
+    fixed = tmp_path / 'reference.nii.gz'
+    mask = tmp_path / 'mask.nii.gz'
+    data = np.arange(120, dtype=np.float32).reshape((4, 5, 6))
+    nb.Nifti1Image(data, np.eye(4)).to_filename(fixed)
+    nb.Nifti1Image(np.ones(data.shape, dtype='uint8'), np.eye(4)).to_filename(mask)
+    workflow = init_pet_template_reg_wf(sloppy=True)
+    workflow.base_dir = str(tmp_path)
+    workflow.config['execution']['crashdump_dir'] = str(tmp_path)
+    workflow.inputs.inputnode.petref = str(fixed)
+    workflow.inputs.inputnode.template = str(fixed)
+    workflow.inputs.inputnode.template_mask = str(mask)
+    if all_fail:
+        with pytest.raises(RuntimeError, match='No registration candidate produced a usable'):
+            workflow.run(plugin='Linear')
+        return
+
+    graph = workflow.run(plugin='Linear')
+    selected = next(node for node in graph.nodes if node.name == 'select').result.outputs
+    report = json.loads(Path(selected.report).read_text())
+    assert report['SelectedInitialization'] == 'com'
+    header, com, axes = report['Candidates']
+    assert 'All samples map outside' in header['Error']
+    assert header['MutualInformation'] is None
+    assert com['MutualInformation'] > 0
+    assert axes['MutualInformation'] is None
+    assert 'code 1' in axes['Error']
+    for path in (selected.forward, selected.inverse, selected.warped):
+        assert Path(path).is_file()
+        assert Path(path).parent.name == '_register1'
+
+
 @pytest.mark.skipif(shutil.which('antsRegistration') is None, reason='ANTs is required')
 def test_real_ants_normalization(tmp_path, registration_phantom):
     import nitransforms as nt
@@ -1289,7 +1340,7 @@ def test_real_ants_normalization(tmp_path, registration_phantom):
     masks = next(node for node in graph.nodes if node.name == 'dilate_mask').result.outputs
     register = next(node for node in graph.nodes if node.name == 'register')
     for runtime in register.result.runtime:
-        stages = runtime.cmdline.split('--transform ')[1:]
+        stages = (Path(runtime.cwd) / 'command.txt').read_text().split('--transform ')[1:]
         assert len(stages) == 3
         assert '--masks [ NULL, NULL ]' in stages[0]
         assert '--masks [ NULL, NULL ]' in stages[1]

@@ -59,6 +59,23 @@ def test_omit_indeterminate_axes(tmp_path, monkeypatch, points):
     assert names == ['header', 'com']
 
 
+@pytest.mark.parametrize('angle', [0, np.pi / 4])
+def test_header_requires_intersecting_voxel_bounds(tmp_path, monkeypatch, angle):
+    monkeypatch.chdir(tmp_path)
+    c, s = np.cos(angle), np.sin(angle)
+    affine = np.array([[c, -s, 0, 0], [s, c, 0, 0], [0, 0, -2, 0], [0, 0, 0, 1]])
+    data = np.ones((20, 3, 5))
+    fixed = _save(tmp_path / 'fixed.nii', data, affine)
+    # The oblique boxes still overlap along all three world axes.
+    for separation, expected_header in [(4, False), (2.75, True)]:
+        shifted = affine.copy()
+        shifted[:3, 3] = separation * affine[:3, 1]
+        moving = _save(tmp_path / 'moving.nii', data, shifted)
+        _, names = registration_initializations(fixed, moving, fixed)
+        assert ('header' in names) == expected_header
+        assert names[-2:] == ['com', 'principalaxes']
+
+
 @pytest.mark.parametrize(
     ('moving_data', 'message'),
     [

@@ -221,8 +221,9 @@ Template registration
 
 The new ``init_pet_template_reg_wf`` follows CATNIP's registration strategy:
 
-* Header, intensity center-of-mass, and principal-axis initializations; an
-  indeterminate principal-axis candidate is omitted.
+* Intensity center-of-mass initialization, plus header initialization when the
+  image fields of view overlap and principal-axis initialization when the axes
+  can be determined.
 * ANTs rigid, affine, then SyN stages with mutual information, a four-level
   pyramid, winsorization, and no histogram matching.
 * Candidate comparison on the fixed template brain mask, with the highest MI
@@ -233,10 +234,10 @@ The new ``init_pet_template_reg_wf`` follows CATNIP's registration strategy:
   voxel geometry. The extra margin retains background around the cortical
   boundary. Rigid and affine registration remain unmasked.
 
-This draft fails if an ANTs candidate fails. CATNIP's candidate recovery,
-affine plausibility gates, and more extensive QC have not yet been ported.
-The registration overlay and candidate scores support inspection; similarity
-scores alone do not establish anatomical accuracy.
+The workflow scores the candidates that complete. The registration JSON lists
+their scores and any candidate errors. If none produces a usable result, the
+selection node reports the failures and stops. Inspect the registration overlay
+to check alignment.
 
 The PET-only default uses more conservative nonlinear settings:
 
