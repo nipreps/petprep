@@ -13,6 +13,21 @@ class OutputModeError(ValueError):
     """The output dataset cannot be used for the requested processing mode."""
 
 
+def _anat_mode(path: Path) -> str:
+    """Distinguish PET-only template masks from participant anatomy."""
+    if path.name.endswith('.nii.gz'):
+        path = path.with_suffix('').with_suffix('.json')
+    if path.match('*_space-*_res-*_desc-brain_mask.json'):
+        try:
+            metadata = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return 'PET+MRI'
+        match metadata:
+            case {'SubjectSpecific': False, 'Resources': {'mask': {'Source': 'TemplateFlow'}}}:
+                return 'PET-only'
+    return 'PET+MRI'
+
+
 def _normalized_pet_mode(sidecar: Path) -> str | None:
     """Recognize the direct or anatomical transformation recorded for normalized PET."""
     try:
@@ -52,9 +67,11 @@ def _existing_modes(root: Path) -> set[str]:
 
         # Run logs are sometimes omitted when sharing derivatives. Recognize
         # mode-specific outputs, including provenance in a standalone PET sidecar.
-        if any(root.glob(f'{prefix}anat/sub-*')) or any(
-            root.glob(f'{prefix}pet/*_space-T[12]w_*')
-        ):
+        for path in root.glob(f'{prefix}anat/sub-*'):
+            modes.add(_anat_mode(path))
+            if len(modes) == 2:
+                return modes
+        if any(root.glob(f'{prefix}pet/*_space-T[12]w_*')):
             modes.add('PET+MRI')
         if any(root.glob(f'{prefix}pet/*_desc-support_probseg.nii*')) or any(
             root.glob(f'{prefix}figures/*_desc-petnorm_pet.svg')

@@ -102,6 +102,45 @@ def test_legacy_output_modes(tmp_path, filename, content, pet_only):
     ensure_output_mode(tmp_path, pet_only=pet_only)
 
 
+@pytest.mark.parametrize('mixed', [False, True])
+def test_pet_only_template_mask_without_logs(tmp_path, mixed):
+    anat = tmp_path / 'sub-01/ses-A/anat'
+    anat.mkdir(parents=True)
+    stem = 'sub-01_ses-A_space-MNI_res-1_desc-brain_mask'
+    (anat / f'{stem}.nii.gz').touch()
+    (anat / f'{stem}.json').write_text(
+        json.dumps({'SubjectSpecific': False, 'Resources': {'mask': {'Source': 'TemplateFlow'}}})
+    )
+    if mixed:
+        (anat / 'sub-01_ses-A_desc-preproc_T1w.nii.gz').touch()
+        with pytest.raises(ValueError, match=r'PET\+MRI and PET-only'):
+            ensure_output_mode(tmp_path, pet_only=True)
+    else:
+        with pytest.raises(ValueError, match='contains PET-only'):
+            ensure_output_mode(tmp_path, pet_only=False)
+        ensure_output_mode(tmp_path, pet_only=True)
+
+
+@pytest.mark.parametrize(
+    'metadata',
+    [
+        None,
+        '{',
+        '{"SubjectSpecific":false,"Resources":null}',
+        '{"SubjectSpecific":true,"Resources":{"mask":{"Source":"TemplateFlow"}}}',
+    ],
+)
+def test_anat_mask_without_template_provenance(tmp_path, metadata):
+    mask = tmp_path / 'sub-01/anat/sub-01_space-MNI_res-1_desc-brain_mask.nii.gz'
+    mask.parent.mkdir(parents=True)
+    mask.touch()
+    if metadata is not None:
+        mask.with_suffix('').with_suffix('.json').write_text(metadata)
+    with pytest.raises(ValueError, match=r'contains PET\+MRI'):
+        ensure_output_mode(tmp_path, pet_only=True)
+    ensure_output_mode(tmp_path, pet_only=False)
+
+
 @pytest.mark.parametrize('pet_only', [True, False])
 def test_shared_artifact_of_unknown_mode(tmp_path, pet_only):
     pet = tmp_path / 'sub-01/pet/sub-01_space-MNI_desc-preproc_pet.nii.gz'

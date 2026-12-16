@@ -136,6 +136,32 @@ def test_pet_only_subject_requires_matching_pet(pet_only_config):
         init_pet_only_subject_wf(subject_id='01')
 
 
+def test_pet_only_shared_brain_masks(pet_only_config, monkeypatch):
+    """Multiple runs and native spacing must not create concurrent writers."""
+    from bids import BIDSLayout
+
+    from petprep.workflows.pet.pet_only import init_pet_only_subject_wf
+
+    template = 'MNI152NLin2009cAsym'
+    config.workflow.spaces.add((template, {'res': 'native'}))
+    config.workflow.spaces.add((template, {'res': '1'}))
+    for session, run in [('test', 1), ('test', 2), ('retest', 1)]:
+        pet = pet_only_config / f'sub-02/ses-{session}/pet'
+        pet.mkdir(parents=True, exist_ok=True)
+        path = pet / f'sub-02_ses-{session}_trc-FDG_run-{run}_pet.nii.gz'
+        nb.Nifti1Image(np.ones((5, 5, 5)), np.eye(4)).to_filename(path)
+    monkeypatch.setattr(config.execution, 'layout', BIDSLayout(pet_only_config, validate=False))
+    wf = init_pet_only_subject_wf(subject_id='02')
+    masks = [node.inputs for node in wf._get_all_nodes() if node.name == 'ds_brain_mask']
+    assert len(masks) == 4
+    assert {(Path(m.source_file[0]).parent.parent.name, str(m.resolution)) for m in masks} == {
+        ('ses-test', '1'),
+        ('ses-test', '2'),
+        ('ses-retest', '1'),
+        ('ses-retest', '2'),
+    }
+
+
 @pytest.mark.parametrize(
     ('desc', 'generator'),
     [(False, 'PETPrep'), (True, 'PETPrep'), (True, 'Another pipeline'), (True, None)],
@@ -813,7 +839,8 @@ def test_pet_only_reference_region_derivatives(
     gradient = (coords[0] + 2 * coords[1] + 3 * coords[2]).astype('float32')
     fixed = save('fixed.nii.gz', gradient, grid)
     warped_petref = save('warped_petref.nii.gz', np.flip(gradient, axis=0), grid)
-    brain = save('brain.nii.gz', np.ones_like(gradient), grid)
+    brain_data = (gradient > 10).astype('uint8')
+    brain = save('brain.nii.gz', brain_data, grid)
     activity = np.stack([gradient, 2 * gradient, gradient], axis=-1)
     activity[..., 0][expected] = 0
     source = save('sub-01_ses-02_trc-FDG_run-1_pet.nii.gz', activity, grid)
@@ -891,6 +918,16 @@ def test_pet_only_reference_region_derivatives(
 
     out = config.execution.petprep_dir / 'sub-01' / 'ses-02' / 'pet'
     target_prefix = f'sub-01_ses-02_trc-FDG_run-1_space-{template}_res-2'
+    brain_stem = f'sub-01_ses-02_space-{template}_res-2_desc-brain_mask'
+    anat = out.parent / 'anat'
+    brain_mask = nb.load(anat / f'{brain_stem}.nii.gz')
+    np.testing.assert_array_equal(brain_mask.get_fdata(), brain_data)
+    np.testing.assert_allclose(brain_mask.affine, grid)
+    brain_metadata = json.loads((anat / f'{brain_stem}.json').read_text())
+    assert brain_metadata['SubjectSpecific'] is False
+    assert brain_metadata['Sources'] == [Path(brain).name]
+    assert brain_metadata['Resources']['mask']['Source'] == 'TemplateFlow'
+    assert brain_metadata['SpatialReference'] == template
     prefix = f'{target_prefix}_label-{region}'
     mask = nb.load(out / f'{prefix}_desc-ref_mask.nii.gz')
     np.testing.assert_array_equal(mask.get_fdata(), expected)
@@ -1467,6 +1504,8 @@ def test_real_ants_normalization(tmp_path, registration_phantom):
 @pytest.mark.skipif(shutil.which('antsRegistration') is None, reason='ANTs is required')
 def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registration_phantom):
     """Execute a complete static PET-only workflow with local synthetic resources."""
+    from bids import BIDSLayout
+
     data = registration_phantom
     pet = pet_only_config / 'sub-01/pet/sub-01_pet.nii.gz'
     nb.Nifti1Image(data.astype('float32'), np.eye(4)).to_filename(pet)
@@ -1494,6 +1533,18 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
     normalized = list(outputs.rglob('*space-*_desc-preproc_pet.nii.gz'))
     assert len(normalized) == 1
     assert 'space-MNI152NLin2009cAsym' in normalized[0].name
+    # PETSurfer-BIDS 0.3.4 requires a template-space mask under anat/ even with --no-surf.
+    layout = BIDSLayout(outputs, validate=False, is_derivative=True)
+    (brain_mask,) = layout.get(
+        subject='01',
+        datatype='anat',
+        space='MNI152NLin2009cAsym',
+        desc='brain',
+        suffix='mask',
+        extension=['.nii.gz', '.nii'],
+        return_type='filename',
+    )
+    np.testing.assert_array_equal(nb.load(brain_mask).get_fdata(), nb.load(mask).get_fdata())
     curves = pd.read_csv(next(outputs.rglob('*tacs.tsv')), sep='\t')
     image = nb.load(normalized[0]).get_fdata()
     labels = nb.load(next(outputs.rglob('*dseg.nii.gz'))).get_fdata()
@@ -1542,6 +1593,9 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
         for path in outputs.rglob(pattern)
     }
     config.execution.derivatives = {'petprep': outputs}
+    # Simulate derivatives from before the template mask was exported.
+    Path(brain_mask).unlink()
+    Path(brain_mask).with_suffix('').with_suffix('.json').unlink()
     config.execution.work_dir = tmp_path / 'fresh-reuse-work'
     config.workflow.seg = 'wmparc'
     reused = init_petprep_wf()
@@ -1553,6 +1607,7 @@ def test_pet_only_derivatives(pet_only_config, tmp_path, monkeypatch, registrati
     assert '20, 10, 5, 0' in reused.visit_desc()
     reused.config['execution']['crashdump_dir'] = str(tmp_path)
     reused.run(plugin='Linear')
+    np.testing.assert_array_equal(nb.load(brain_mask).get_fdata(), nb.load(mask).get_fdata())
     assert list(outputs.rglob('*seg-wmparc*tacs.tsv'))
     assert list(outputs.rglob('*_desc-templateatlas_seg-wmparc_pet.svg'))
     wmparc_resources = next(outputs.rglob('*desc-resources_seg-wmparc_pet.json'))

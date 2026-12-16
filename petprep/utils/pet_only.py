@@ -82,12 +82,19 @@ def select_motion_derivatives(precomputed, nvols):
     return str(reference), str(transforms)
 
 
+def template_resolution(specification):
+    """Return the fixed TemplateFlow grid even when PET keeps its native spacing."""
+    resolution = specification.get('res', 1)
+    return 1 if resolution == 'native' else int(resolution)
+
+
 def template_resources(template, specification):
     """Describe the fixed registration images independently of any segmentation."""
-    spec = dict(specification)
-    resolution = spec.get('res', 1)
-    resolution = 1 if resolution == 'native' else int(resolution)
-    common = {'resolution': resolution, 'cohort': spec.get('cohort'), 'space': None}
+    common = {
+        'resolution': template_resolution(specification),
+        'cohort': specification.get('cohort'),
+        'space': None,
+    }
     queries = {
         'template': {
             **common,

@@ -33,6 +33,7 @@ from ...utils.pet_only import (
     resolve_resources,
     sampling_support,
     select_motion_derivatives,
+    template_resolution,
     template_segmentation,
     write_metadata,
 )
@@ -59,6 +60,7 @@ from .ref_tacs import resample_mask_to_pet
 from .tacs import init_pet_tacs_wf
 
 _COVERAGE_POLICY = 'n/a when any voxel in a region lacks measured support in that frame'
+_ACQUISITION_ENTITIES = ('task', 'acquisition', 'ceagent', 'tracer', 'reconstruction', 'run')
 
 
 def _function(function, inputs, outputs, name, **node_options):
@@ -74,12 +76,12 @@ def _function(function, inputs, outputs, name, **node_options):
     )
 
 
-def _sink(source, name, **entities):
+def _sink(source, name, *, datatype='pet', **entities):
     return pe.Node(
         PETOnlyDataSink(
             base_directory=str(config.execution.petprep_dir),
             source_file=source,
-            datatype='pet',
+            datatype=datatype,
             **entities,
         ),
         name=name,
@@ -186,7 +188,8 @@ def init_pet_only_hmc_wf(*, pet_file, metadata, precomputed=None, name='pet_moti
         workflow.__desc__ = (
             'The static PET acquisition contained a single frame and used an identity transform.'
             if nvols == 1
-            else 'Head-motion correction was disabled. Each PET frame was assigned an identity transform.'
+            else 'Head-motion correction was disabled. Each PET frame was assigned '
+            'an identity transform.'
         ) + '\n\n'
         identity = _function(identity_motion, ['pet_file'], ['transforms'], 'identity_motion')
         reference = _function(
@@ -366,6 +369,17 @@ def init_pet_only_prepare_wf(
     return workflow
 
 
+def _brain_mask_metadata(provenance, space):
+    """Keep the original template mask independent of PET acquisition and atlas choice."""
+    mask = provenance['Resources']['mask']
+    return {
+        'SubjectSpecific': False,
+        'SpatialReference': space,
+        'Sources': [mask['Filename']],
+        'Resources': {'mask': mask},
+    }
+
+
 def _with_atlas_source_space(provenance, metadata):
     """Report the template that supplied the atlas, including a selected cohort."""
     query = provenance['Resources']['segmentation']['Query']
@@ -522,6 +536,7 @@ def init_pet_only_target_wf(
     name,
     registration_cache=None,
     resampling_cache=None,
+    write_brain_mask=True,
 ):
     """Stages 3–6: normalize, resample, and measure atlas and reference regions."""
     workflow = Workflow(name=name)
@@ -547,6 +562,27 @@ def init_pet_only_target_wf(
     resources.inputs.template = template
     resources.inputs.specification = spec
     resources.inputs.segmentation = config.workflow.seg
+
+    # PETSurfer-BIDS looks in anat/ and resamples the mask to each PET grid.
+    # Export the undilated fixed mask even when registration and PET are reused.
+    if write_brain_mask:
+        ds_brain_mask = _sink(
+            pet_file,
+            'ds_brain_mask',
+            datatype='anat',
+            dismiss_entities=_ACQUISITION_ENTITIES,
+            space=space,
+            resolution=template_resolution(spec),
+            desc='brain',
+            suffix='mask',
+            compress=True,
+        )
+        workflow.connect([
+            (resources, ds_brain_mask, [
+                ('mask', 'in_file'),
+                (('provenance', _brain_mask_metadata, space), 'meta_dict'),
+            ]),
+        ])  # fmt:skip
 
     # Stage 3 replaces PET-to-anatomical coregistration with direct normalization.
     if registration_cache:
@@ -922,7 +958,7 @@ def init_pet_only_target_wf(
     return workflow
 
 
-def init_pet_only_wf(*, pet_file, precomputed=None):
+def init_pet_only_wf(*, pet_file, precomputed=None, write_brain_masks=True):
     from .base import _get_wf_name
 
     workflow = Workflow(name=_get_wf_name(pet_file, 'petonly'))
@@ -956,6 +992,7 @@ def init_pet_only_wf(*, pet_file, precomputed=None):
         precomputed=precomputed,
         reference_cache=reference_cache,
     )
+    mask_grids = set()
     for index, reference in enumerate(config.workflow.spaces.references):
         registration_cache, resampling_cache = find_target_derivatives(
             pet_file,
@@ -968,6 +1005,8 @@ def init_pet_only_wf(*, pet_file, precomputed=None):
             config.workflow.hmc_off,
             config.execution.sloppy,
         )
+        # res-native and res-1 use the same fixed anatomical template.
+        grid = (reference.space, reference.spec.get('cohort'), template_resolution(reference.spec))
         target = init_pet_only_target_wf(
             pet_file=pet_file,
             metadata=metadata,
@@ -975,7 +1014,9 @@ def init_pet_only_wf(*, pet_file, precomputed=None):
             name=f'target_{index}_wf',
             registration_cache=registration_cache,
             resampling_cache=resampling_cache,
+            write_brain_mask=write_brain_masks and grid not in mask_grids,
         )
+        mask_grids.add(grid)
         workflow.connect(
             [
                 (
@@ -994,7 +1035,7 @@ def init_pet_only_wf(*, pet_file, precomputed=None):
 
 
 def init_pet_only_subject_wf(*, subject_id, session_id=None):
-    from ...utils.bids import collect_subject_data
+    from ...utils.bids import collect_subject_data, extract_entities
     from ..base import _session_bids_filters, _stringify_sessions
 
     data = collect_subject_data(
@@ -1013,9 +1054,18 @@ def init_pet_only_subject_wf(*, subject_id, session_id=None):
         '[@petprep] using the experimental PET-only workflow. The template T1-weighted '
         'image provided the anatomical reference.\n\n'
     )
+    # Only one acquisition per session may write the shared anatomical masks.
+    mask_sessions = set()
     for pet_file in files:
         pet_cache = collect_pet_only_derivatives(pet_file, config.execution.derivatives)
-        workflow.add_nodes([init_pet_only_wf(pet_file=pet_file, precomputed=pet_cache)])
+        session = extract_entities(pet_file).get('session')
+        pet_wf = init_pet_only_wf(
+            pet_file=pet_file,
+            precomputed=pet_cache,
+            write_brain_masks=session not in mask_sessions,
+        )
+        mask_sessions.add(session)
+        workflow.add_nodes([pet_wf])
     summary = pe.Node(
         SubjectSummary(
             subject_id=subject_id,
@@ -1032,7 +1082,7 @@ def init_pet_only_subject_wf(*, subject_id, session_id=None):
     )
     subject_sink = _sink(files[0], 'ds_summary', suffix='pet', desc='subjectsummary')
     subject_sink.inputs.datatype = 'figures'
-    dismiss = ['task', 'acquisition', 'ceagent', 'tracer', 'reconstruction', 'run']
+    dismiss = list(_ACQUISITION_ENTITIES)
     if not ses:
         dismiss.append('session')
     subject_sink.inputs.dismiss_entities = dismiss

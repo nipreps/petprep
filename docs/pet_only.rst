@@ -424,6 +424,10 @@ The draft writes, for each target space:
 
 * Quantitative ``desc-preproc_pet.nii.gz`` suitable for subsequent kinetic
   modeling in template space.
+* The undilated TemplateFlow brain mask in ``anat/``, shared across acquisitions
+  in each session. Its JSON sidecar records ``SubjectSpecific: false`` and the
+  source mask's filename, query and SHA-256 digest. The mask retains the fixed
+  template grid, so ``:res-native`` and ``:res-1`` share the same ``res-1`` mask.
 * Atlas ``seg-<name>_dseg.nii.gz``, the label table, ``morph.tsv``, and
   ``desc-preproc_seg-<name>_tacs.tsv`` with metadata.
 * Forward/inverse PET-reference-to-template composite transforms, registration
@@ -440,6 +444,27 @@ requires full processing and volumetric standard output spaces. Individual
 surfaces/CIFTI, PVC, and reuse of precomputed anatomical
 derivatives are outside this draft. The existing anatomical workflow remains
 the default when ``--pet-only`` is absent.
+
+Kinetic modeling with PETSurfer-BIDS
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For volumetric modeling with PETSurfer-BIDS 0.3.4, request
+``MNI152NLin2009cAsym`` and run ``petsurfer-km`` with ``--no-surf``. Use one
+resolution per analysis because this version selects the first matching PET
+series and mask for a session. The volumetric step looks in ``anat/`` for a
+whole-brain mask and resamples it to the PET grid. For example, the default
+output for session ``test`` includes::
+
+    sub-01/ses-test/anat/sub-01_ses-test_space-MNI152NLin2009cAsym_res-1_desc-brain_mask.nii.gz
+
+PETPrep writes the whole-brain mask independently of ``--ref-mask-name``,
+which selects a reference region for TAC extraction. The separate framewise
+support image tracks PET coverage.
+
+To add the mask to earlier PET-only outputs, rerun PETPrep with the original
+options and output directory, adding ``--derivatives petprep=/out`` if ``/out``
+is that same directory. PETPrep writes the mask even when it reuses the
+registration and normalized PET.
 
 Validation
 ----------
