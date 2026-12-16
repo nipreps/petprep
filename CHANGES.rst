@@ -1,3 +1,18 @@
+0.1.0 (December 16, 2026)
+=========================
+
+  * ENH: Add a PET-only workflow for studies without anatomical MRI (#362)
+  * ENH: Fix PETPrep citations in HTML reports (#364)
+  * ENH: Add a Diedrichsen2009 inferior cerebellar reference region (#359)
+  * FIX: Fix CircleCI’s ds004856 download (#360)
+  * ENH: Add Diedrichsen2009 cerebellar atlas to --seg (#357)
+  * ENH: Add Buckner2011 cerebellar atlas support for 7 and 17 networks (#353)
+  * FIX: Support sMRIPrep 0.20 anatomical outputs (#349)
+  * FIX: Allow translated PET run affines when combining runs (#345)
+  * FIX: Update GHCR base image (#347)
+  * DOC: Fix PETPrep URL in `CITATION.cff` file (#343)
+
+
 0.0.10 (August 11, 2026)
 ========================
 
