@@ -496,6 +496,9 @@ def test_pet_fit_hmc_policy_does_not_depend_on_requested_resources(
     assert robust_node.inputs.fixed_timepoint is False
     assert robust_node.inputs.no_iteration is False
     assert robust_node.inputs.subsample_threshold is Undefined
+    ds_hmc = wf.get_node('ds_hmc_wf')
+    hmc_edge = wf._graph.get_edge_data(wf.get_node('pet_hmc_wf'), ds_hmc)
+    assert ('outputnode.motion_metadata', 'inputnode.motion_metadata') in hmc_edge['connect']
 
 
 @pytest.mark.parametrize(

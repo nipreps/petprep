@@ -2,9 +2,11 @@
 # vi: set ft=python sts=4 ts=4 sw=4 et:
 """Registration helper interfaces."""
 
+import logging
 from pathlib import Path
 
 import numpy as np
+from nipype.interfaces.ants.registration import Registration, RegistrationOutputSpec
 from nipype.interfaces.base import (
     BaseInterfaceInputSpec,
     File,
@@ -13,6 +15,60 @@ from nipype.interfaces.base import (
     isdefined,
     traits,
 )
+
+
+class _PETTemplateRegistrationOutputSpec(RegistrationOutputSpec):
+    # MapNode drops leading Undefined outputs. Explicit None entries keep failed
+    # initializations aligned with the other candidates and their transforms.
+    composite_transform = traits.Either(None, File(exists=True))
+    inverse_composite_transform = traits.Either(None, File(exists=True))
+    warped_image = traits.Either(None, File(exists=True))
+    error = traits.Str()
+
+
+class PETTemplateRegistration(Registration):
+    """Run one PET-only initialization and report a loss of metric overlap."""
+
+    output_spec = _PETTemplateRegistrationOutputSpec
+
+    @staticmethod
+    def _overlap_error(runtime):
+        if runtime is None or runtime.returncode not in (0, 1):
+            return None
+
+        reasons = ('All samples map outside moving image buffer', 'Joint PDF summed to zero')
+        first_error = None
+        for line in f'{runtime.stdout}\n{runtime.stderr}'.splitlines():
+            if 'ITK ERROR:' not in line:
+                continue
+            reason = next((message for message in reasons if message in line), None)
+            if reason is None:
+                return None  # Do not suppress a different ITK failure in another stage.
+            first_error = first_error or reason
+        return first_error
+
+    def aggregate_outputs(self, runtime=None, needed_outputs=None):
+        # ANTs can report a failed affine stage on stdout and still attempt SyN.
+        # Check before Nipype validates the missing (or partial) composite files.
+        reason = self._overlap_error(runtime)
+        if reason is None:
+            outputs = super().aggregate_outputs(runtime, needed_outputs)
+            outputs.error = ''
+            return outputs
+
+        logging.getLogger('nipype.interface').warning(
+            'Skipping PET-to-template initialization %s because ANTs reported %s',
+            Path(self.inputs.initial_moving_transform[0]).stem,
+            reason,
+        )
+        # Preserve the actual exit code in the Nipype runtime.
+        runtime.success_codes = (0, 1)
+        return self._outputs().trait_set(
+            composite_transform=None,
+            inverse_composite_transform=None,
+            warped_image=None,
+            error=reason,
+        )
 
 
 class PETCoregistrationFallbackInputSpec(BaseInterfaceInputSpec):

@@ -188,6 +188,16 @@ def test_inferior_cerebellum_atlas_partitions():
     assert region['smooth_fwhm_mm'] == 8
 
 
+def test_semiovale_with_no_surviving_voxels(tmp_path):
+    result = ExtractRefRegion(
+        seg_file=str(_create_seg(tmp_path)),
+        config_file=str(load_data('reference_mask/config.json')),
+        segmentation_type='wm',
+        region_name='semiovale',
+    ).run(cwd=tmp_path)
+    assert not np.any(nb.load(result.outputs.refmask_file).dataobj)
+
+
 def test_inferior_cerebellum_in_subject_cortex(tmp_path):
     affine = np.diag([2.0, 1.0, 3.0, 1.0])
     labels = np.zeros((40, 80, 10), dtype=np.int16)

@@ -83,6 +83,26 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y --no-install-recommends graphviz pandoc
+      - name: Install ANTs for PET-only registration tests
+        id: ants
+        if: matrix.python-version == '3.12' && matrix.dependencies == 'latest'
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39  # v3
+        with:
+          environment-name: ants
+          create-args: --override-channels -c conda-forge ants=2.6
+          init-shell: none
+      - name: Expose ANTs commands to tox
+        if: steps.ants.outcome == 'success'
+        env:
+          ANTS_PREFIX: ${{ steps.ants.outputs.environment-path }}
+        run: |
+          # Expose the two commands without changing the Python interpreter used by tox.
+          mkdir "$RUNNER_TEMP/ants-bin"
+          for cmd in antsRegistration antsApplyTransforms; do
+            "${ANTS_PREFIX:?}/bin/$cmd" --help > /dev/null
+            ln -s "$ANTS_PREFIX/bin/$cmd" "$RUNNER_TEMP/ants-bin/$cmd"
+          done
+          echo "$RUNNER_TEMP/ants-bin" >> "$GITHUB_PATH"
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@v6
       - name: Set up Python ${{ matrix.python-version }}

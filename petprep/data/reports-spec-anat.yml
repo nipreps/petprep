@@ -4,6 +4,7 @@ sections:
 - name: Summary
   reportlets:
   - bids: {datatype: figures, desc: summary, suffix: T1w}
+  - bids: {datatype: figures, desc: subjectsummary, suffix: pet}
 - name: Anatomical
   reportlets:
   - bids:

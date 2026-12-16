@@ -97,7 +97,12 @@ The `BIDS Derivatives`_ specification describes the naming and metadata conventi
 
 Anatomical derivatives
 ~~~~~~~~~~~~~~~~~~~~~~
-Anatomical derivatives are placed in each subject's ``anat`` subfolder::
+With ``--pet-only``, the ``anat/`` directory contains the undilated TemplateFlow
+brain mask for each fixed template grid. The mask is shared by the PET runs
+in a session. See :doc:`pet_only` for naming and use with PETSurfer-BIDS.
+
+In the PET+MRI workflow, the following derivatives are placed in each
+subject's ``anat`` subfolder::
 
   sub-<subject_label>/
     anat/
@@ -222,9 +227,9 @@ PETPrep writes the reference images and masks that anchor later resampling steps
       sub-<subject_label>_[specifiers]_desc-hmc_petref.nii.gz
       sub-<subject_label>_[specifiers]_desc-brain_mask.nii.gz
 
-For full outputs in requested volumetric spaces, the corresponding reference and
-brain mask are written with the same ``space-`` and ``res-`` entities as the
-preprocessed PET series.
+For full PET+MRI outputs in requested volumetric spaces, the corresponding
+reference and brain mask are written with the same ``space-`` and ``res-`` entities
+as the preprocessed PET series.
 
 .. note::
 
@@ -260,13 +265,20 @@ image and affine transform::
 
    Coregistration outputs are part of the *minimal* processing level.
 
-When atlas-based time-activity curve computation is requested, PETPrep additionally
-stores the atlas overlay report that is rendered in the ``Additional PET Visualizations``
-section of the HTML report::
+The PET section of the HTML report shows the atlas used for regional
+time-activity curves. The anatomical workflow saves the overlay as::
 
   sub-<subject_label>/
     figures/
       sub-<subject_label>_[specifiers]_desc-atlasrois_seg-<atlas_label>_pet.svg
+
+The PET-only workflow saves an overlay for each requested space and resolution.
+The **Template-space atlas alignment** panel shows the final segmentation on
+the normalized PET reference and the template T1w image::
+
+  sub-<subject_label>/
+    figures/
+      sub-<subject_label>_[specifiers]_space-<space>_res-<resolution>_desc-templateatlas_seg-<atlas_label>_pet.svg
 
 When a reference mask is requested, the derived anatomical reference-region mask
 and its reportlet are also saved::

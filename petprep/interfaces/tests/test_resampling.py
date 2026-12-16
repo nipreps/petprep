@@ -1,7 +1,30 @@
+import h5py
+import nibabel as nb
 import numpy as np
 import pytest
 
-from ..resampling import resample_series
+from ...utils.transforms import load_transforms
+from ..resampling import resample_image, resample_series
+
+
+def test_resample_image_uses_target_grid(tmp_path):
+    """Sample a rotated target grid through an ITK composite without requiring ANTs."""
+    path = tmp_path / 'composite.h5'
+    with h5py.File(path, 'w') as h5:
+        h5['TransformGroup/0/TransformType'] = [b'CompositeTransform_double_3_3']
+        affine = h5.create_group('TransformGroup/1')
+        affine['TransformType'] = [b'AffineTransform_double_3_3']
+        affine['TransformFixedParameters'] = np.zeros(3)
+        affine['TransformParameters'] = np.r_[np.eye(3).ravel(), [0, -1, 0]]  # +1 in RAS y
+
+    data = np.arange(3 * 4 * 7, dtype='float32').reshape((3, 4, 7))
+    source = nb.Nifti1Image(data, np.eye(4))
+    target_affine = [[0, -1, 0, 2], [1, 0, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]]
+    target = nb.Nifti1Image(np.zeros((2, 3, 4)), target_affine)
+
+    image = resample_image(source, target, load_transforms([path], [False]), order=0)
+
+    np.testing.assert_array_equal(image.get_fdata(), data[::-1, 1:3, ::2].swapaxes(0, 1))
 
 
 def test_resample_series_handles_3d_input():

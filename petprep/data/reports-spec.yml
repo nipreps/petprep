@@ -4,6 +4,7 @@ sections:
 - name: Summary
   reportlets:
   - bids: {datatype: figures, desc: summary, suffix: T1w}
+  - bids: {datatype: figures, desc: subjectsummary, suffix: pet}
 - name: Anatomical
   reportlets:
   - bids:
@@ -49,7 +50,10 @@ sections:
     subtitle: PET Summary and Carpet Plot
 
   - bids: {datatype: figures, desc: hmc, suffix: pet}
-    caption: Animated frames before and after PET head motion correction with synchronized framewise displacement trace (keep cursor over image to restart). Below is a lineplot of the Framewise Displacement (FD) in mm per frame. Red line segments between points indicate frames where FD exceeds 3 mm, suggesting motion that may impact data quality.
+    caption: >
+      Hover to compare PET frames before and after head motion correction.
+      When available, the plot below shows framewise displacement in millimeters
+      for the displayed frame. Red segments mark displacement of 3 mm or more.
     static: false
     subtitle: Motion correction
 
@@ -64,18 +68,35 @@ sections:
     caption: PET to anatomical visualization
     static: false
     subtitle: PET to anatomical visualization
+  - bids: {datatype: figures, desc: petnorm, suffix: pet, extension: [.svg]}
+    caption: Experimental direct PET-to-template normalization. Compare regional alignment in both images.
+    static: false
+    subtitle: PET to template normalization
   - bids: {datatype: figures, desc: atlasrois, suffix: pet}
     caption: Atlas regions used for time-activity curves overlaid on the anatomical and PET reference images. The legend lists each atlas region with the corresponding color.
     static: false
     subtitle: Atlas regions
+  - bids: {datatype: figures, desc: templateatlas, suffix: pet, extension: [.svg]}
+    caption: >
+      The colors show the atlas regions used to extract time–activity curves in {space}.
+      Hover to switch between the normalized PET reference and the template T1w image.
+    static: false
+    subtitle: Template-space atlas alignment
   - bids: {datatype: figures, desc: ref, suffix: pet}
     caption: Reference region mask overlaid on the PET reference and anatomical.
     static: false
     subtitle: Reference mask check
+  - bids: {datatype: figures, desc: templateref, suffix: pet, extension: [.svg]}
+    caption: >
+      The outline shows the {label} reference mask used for TAC extraction in {space}.
+      Hover to switch between the normalized PET reference and the template T1w image.
+    static: false
+    subtitle: Template-space reference mask
 - name: About
   nested: true
   reportlets:
   - bids: {datatype: figures, desc: about, suffix: T1w}
+  - bids: {datatype: figures, desc: about, suffix: pet}
   - custom: boilerplate
     path: '{out_dir}/logs'
     bibfile: ['petprep', 'data/boilerplate.bib']

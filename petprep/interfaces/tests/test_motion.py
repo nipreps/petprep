@@ -1,8 +1,12 @@
 from pathlib import Path
+from unittest.mock import Mock
 
+import matplotlib.pyplot as plt
 import nibabel as nb
 import numpy as np
 import pytest
+from imageio import v2 as imageio
+from matplotlib.figure import Figure
 
 from petprep.interfaces.motion import MotionPlot
 
@@ -14,21 +18,23 @@ def _write_image(path: Path, shape):
     return path
 
 
+def _fake_display(array):
+    display = Mock(spec_set=['savefig', 'close'])
+    display.savefig.side_effect = lambda filename: imageio.imwrite(filename, array)
+    return display
+
+
 def test_motion_plot_builds_svg(tmp_path, monkeypatch):
     orig_path = _write_image(tmp_path / 'orig.nii.gz', (4, 4, 4, 2))
     corr_path = _write_image(tmp_path / 'corr.nii.gz', (4, 4, 4, 2))
 
-    call_count = {'count': 0}
     plot_calls = []
 
     def fake_plot_epi(img, **kwargs):
-        height = 10 if call_count['count'] % 2 == 0 else 6
+        height = 10 if len(plot_calls) % 2 == 0 else 6
         array = np.ones((height, 8, 3), dtype=np.uint8) * 255
-        from imageio import v2 as imageio
-
-        plot_calls.append(kwargs.copy())
-        imageio.imwrite(kwargs['output_file'], array)
-        call_count['count'] += 1
+        plot_calls.append(kwargs)
+        return _fake_display(array)
 
     monkeypatch.setattr('petprep.interfaces.motion.plot_epi', fake_plot_epi)
 
@@ -43,11 +49,41 @@ def test_motion_plot_builds_svg(tmp_path, monkeypatch):
     content = svg_file.read_text()
     assert 'frame-0' in content
     assert 'animation-delay: 0.05s' in content
-    assert call_count['count'] == 4
+    assert len(plot_calls) == 4
     assert plot_calls[0]['vmin'] == plot_calls[1]['vmin']
     assert plot_calls[0]['vmax'] == plot_calls[1]['vmax']
     assert plot_calls[2]['vmin'] == plot_calls[3]['vmin']
     assert plot_calls[2]['vmax'] == plot_calls[3]['vmax']
+
+
+@pytest.mark.parametrize('fail_save', [False, True])
+def test_motion_plot_closes_its_figures(tmp_path, monkeypatch, fail_save):
+    img_path = str(_write_image(tmp_path / 'pet.nii.gz', (12, 12, 12, 2)))
+    motion = MotionPlot(original_pet=img_path, corrected_pet=img_path)
+    initial_figures = set(plt.get_fignums())
+    other_figure = plt.figure()
+    existing_figures = initial_figures | {other_figure.number}
+    savefig = Figure.savefig
+
+    def save_frame(figure, *args, **kwargs):
+        assert len(set(plt.get_fignums()) - existing_figures) <= 1
+        if fail_save:
+            raise OSError('frame write failed')
+        return savefig(figure, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, 'savefig', save_frame)
+    try:
+        if fail_save:
+            with pytest.raises(OSError, match='frame write failed'):
+                motion.run(cwd=tmp_path)
+        else:
+            result = motion.run(cwd=tmp_path)
+            assert Path(result.outputs.svg_file).is_file()
+
+        assert set(plt.get_fignums()) == existing_figures
+    finally:
+        for number in set(plt.get_fignums()) - initial_figures:
+            plt.close(number)
 
 
 def test_compute_display_params_handles_single_frame(tmp_path):
@@ -86,9 +122,7 @@ def test_build_animation_includes_fd_plot(tmp_path, monkeypatch):
 
     def fake_plot_epi(img, **kwargs):
         array = np.ones((8, 8, 3), dtype=np.uint8) * 255
-        from imageio import v2 as imageio
-
-        imageio.imwrite(kwargs['output_file'], array)
+        return _fake_display(array)
 
     monkeypatch.setattr('petprep.interfaces.motion.plot_epi', fake_plot_epi)
 

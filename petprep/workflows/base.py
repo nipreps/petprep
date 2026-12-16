@@ -46,24 +46,14 @@ from ..interfaces.reports import AboutSummary, SubjectSummary
 
 def _build_segmentation_boilerplate(seg: str) -> str:
     """Compose segmentation boilerplate text for the selected workflow."""
-    from ..utils.atlas import load_atlas_config
+    from ..utils.atlas import atlas_citation, load_atlas_config
 
-    atlas_config = load_atlas_config()
-    atlas_citations = {
-        'MASSP20': ' [@massp20].',
-        'HOCPA': ' [@hocpa].',
-        'Buckner20117Networks': ' [@buckner2011].',
-        'Buckner201117Networks': ' [@buckner2011].',
-        'Diedrichsen2009': ' [@diedrichsen2009; @diedrichsen2011].',
-    }
-
-    if seg in atlas_config:
-        citation = atlas_citations.get(
-            seg, ' [@schaefer2018].' if seg.startswith('Schaefer2018') else '.'
-        )
+    if seg in load_atlas_config():
+        citation = atlas_citation(seg)
         return (
             f'A brain mask was computed and the structural image was segmented with the '
-            f'``{seg}`` atlas, which was warped into anatomical space{citation}'
+            f'``{seg}`` atlas, which was warped into anatomical space'
+            f'{" " + citation if citation else ""}.'
         )
 
     return (
@@ -138,13 +128,15 @@ def init_petprep_wf():
     from niworkflows.interfaces.bids import BIDSFreeSurferDir
 
     from ..utils.bids import get_subject_modality_status
+    from ..utils.output_mode import ensure_output_mode
 
+    ensure_output_mode(config.execution.petprep_dir, pet_only=config.workflow.pet_only)
     ver = Version(config.environment.version)
 
     petprep_wf = Workflow(name=f'petprep_{ver.major}_{ver.minor}_wf')
     petprep_wf.base_dir = config.execution.work_dir
 
-    freesurfer = config.workflow.run_reconall
+    freesurfer = config.workflow.run_reconall and not config.workflow.pet_only
     if freesurfer:
         fsdir = pe.Node(
             BIDSFreeSurferDir(
@@ -172,6 +164,7 @@ def init_petprep_wf():
             bids_filters=bids_filters,
             derivatives=config.execution.derivatives,
             anat_only=config.workflow.anat_only,
+            pet_only=config.workflow.pet_only,
         )
         missing = [
             modality
@@ -188,7 +181,7 @@ def init_petprep_wf():
 
     if not valid_groups:
         raise RuntimeError(
-            'No subjects with the required PET and T1w inputs remain after subject-level checks.'
+            'No subjects with the required inputs remain after subject-level checks.'
         )
 
     sessionwise = config.workflow.subject_anatomical_reference == 'sessionwise'
@@ -250,6 +243,11 @@ def init_single_subject_wf(subject_id: str, session_id: str | list[str] | None =
         FreeSurfer's ``$SUBJECTS_DIR``.
 
     """
+    if config.workflow.pet_only:
+        from .pet.pet_only import init_pet_only_subject_wf
+
+        return init_pet_only_subject_wf(subject_id=subject_id, session_id=session_id)
+
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.bids import BIDSDataGrabber, BIDSInfo
     from niworkflows.interfaces.nilearn import NILEARN_VERSION

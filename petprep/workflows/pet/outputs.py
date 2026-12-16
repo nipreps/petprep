@@ -658,7 +658,7 @@ def init_ds_hmc_wf(
     workflow = pe.Workflow(name=name)
 
     inputnode = pe.Node(
-        niu.IdentityInterface(fields=['source_files', 'xforms']),
+        niu.IdentityInterface(fields=['source_files', 'xforms', 'motion_metadata']),
         name='inputnode',
     )
     outputnode = pe.Node(niu.IdentityInterface(fields=['xforms']), name='outputnode')
@@ -689,7 +689,8 @@ def init_ds_hmc_wf(
     workflow.connect([
         (inputnode, sources, [('source_files', 'in1')]),
         (inputnode, ds_xforms, [('xforms', 'in_file'),
-                                ('source_files', 'source_file')]),
+                                ('source_files', 'source_file'),
+                                ('motion_metadata', 'meta_dict')]),
         (sources, ds_xforms, [('out', 'Sources')]),
         (ds_xforms, outputnode, [('out_file', 'xforms')]),
     ])
