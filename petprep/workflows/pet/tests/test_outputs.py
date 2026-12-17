@@ -189,6 +189,13 @@ def test_init_func_fit_reports_wf_with_atlas_and_refmask(tmp_path: Path):
     report_edge = wf._graph.get_edge_data(wf.get_node('pet_t1_refmask_report'), ds_refmask)
     assert ('out_report', 'in_file') in report_edge['connect']
 
+    pet_t1_report = wf.get_node('pet_t1_report')
+    pet_t1_refmask_report = wf.get_node('pet_t1_refmask_report')
+    assert pet_t1_report.inputs.fixed_params == {'cmap': 'hot'}
+    assert pet_t1_refmask_report.inputs.fixed_params == {'cmap': 'hot'}
+    assert pet_t1_report.inputs.moving_params == {}
+    assert pet_t1_refmask_report.inputs.moving_params == {}
+
 
 def test_init_func_fit_reports_wf_without_optional_reports(tmp_path: Path):
     from ..outputs import init_func_fit_reports_wf
@@ -203,3 +210,4 @@ def test_init_func_fit_reports_wf_without_optional_reports(tmp_path: Path):
     node_names = wf.list_node_names()
     assert 'ds_pet_t1_refmask_report' not in node_names
     assert 'atlas_overlay_report' not in node_names
+    assert wf.get_node('pet_t1_report').inputs.fixed_params == {'cmap': 'hot'}
