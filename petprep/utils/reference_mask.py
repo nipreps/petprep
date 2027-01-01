@@ -39,8 +39,8 @@ def generate_reference_region(
     data = np.rint(seg_img.get_fdata()).astype(int)
     affine = seg_img.affine
     header = seg_img.header
-    zooms = header.get_zooms()
-    voxel_vol_mm3 = np.prod(zooms)
+    zooms = np.asarray(header.get_zooms()[:3], dtype=float)
+    voxel_vol_mm3 = float(np.prod(zooms))
 
     # Step 1: Create binary target mask
     mask = np.isin(data, config['refmask_indices']).astype(np.uint8)
@@ -55,7 +55,7 @@ def generate_reference_region(
 
         # Baker et al. assign each cerebellar cortex voxel to the partition
         # with greater local support, including cortex just outside the atlas.
-        sigma = fwhm2sigma(config['smooth_fwhm_mm']) / np.asarray(zooms)
+        sigma = fwhm2sigma(config['smooth_fwhm_mm']) / zooms
         superior = np.isin(data, config['superior_indices'])
         inferior_weight = gaussian_filter(mask, sigma, output=np.float32, mode='constant')
         superior_weight = gaussian_filter(superior, sigma, output=np.float32, mode='constant')
@@ -74,17 +74,25 @@ def generate_reference_region(
         mask[exclude] = 0
 
     # Step 4: Optional smoothing + volume constraint
-    if 'smooth_fwhm_mm' in config and 'target_volume_ml' in config and mask.any():
-        sigma = config['smooth_fwhm_mm'] / (2.3548 * zooms[0])  # approximate sigma from FWHM
-        smoothed = gaussian_filter(mask.astype(np.float32), sigma=sigma)
+    if 'smooth_fwhm_mm' in config and 'target_volume_ml' in config:
+        smooth_fwhm_mm = float(config['smooth_fwhm_mm'])
+        target_volume_ml = float(config['target_volume_ml'])
+        if not np.isfinite(smooth_fwhm_mm) or smooth_fwhm_mm < 0:
+            raise ValueError('smooth_fwhm_mm must be finite and non-negative')
+        if not np.isfinite(target_volume_ml) or target_volume_ml < 0:
+            raise ValueError('target_volume_ml must be finite and non-negative')
 
-        target_voxels = int((config['target_volume_ml'] * 1000) / voxel_vol_mm3)
-        values = np.sort(smoothed[mask > 0].flatten())
-        if target_voxels >= len(values):
-            threshold = values[0]
-        else:
-            threshold = values[-target_voxels]
-        mask = ((smoothed >= threshold) & (mask > 0)).astype(np.uint8)
+        if mask.any():
+            target_voxels = int((target_volume_ml * 1000.0) / voxel_vol_mm3)
+            mask_indices = np.flatnonzero(mask > 0)
+            if target_voxels == 0:
+                mask = np.zeros(mask.shape, dtype=np.uint8)
+            elif target_voxels < mask_indices.size:
+                sigma = fwhm2sigma(smooth_fwhm_mm) / zooms
+                smoothed = gaussian_filter(mask.astype(np.float32), sigma=sigma)
+                order = np.argsort(-smoothed.ravel()[mask_indices], kind='stable')
+                mask = np.zeros(mask.shape, dtype=np.uint8)
+                mask.flat[mask_indices[order[:target_voxels]]] = 1
 
     # Step 5: Optional gray matter probability thresholding
     if gm_probseg_img is not None and 'gm_prob_threshold' in config:
