@@ -3,6 +3,7 @@ from pathlib import Path
 
 import nibabel as nb
 import numpy as np
+import pytest
 from niworkflows.utils.testing import generate_bids_skeleton
 
 from ...tests import mock_config
@@ -53,6 +54,70 @@ def test_datasink_datatype(tmp_path: Path):
         assert wf.get_node('ds_pet').inputs.datatype == 'pet'
         assert wf.get_node('ds_ref').inputs.datatype == 'pet'
         assert wf.get_node('ds_mask').inputs.datatype == 'pet'
+
+
+@pytest.mark.parametrize(
+    ('kind', 'space', 'pvc_method'),
+    [
+        ('native_ref', None, None),
+        ('native_pet', None, None),
+        ('resampled_ref', 'T1w', None),
+        ('resampled_ref', 'MNI152NLin2009cAsym', None),
+        ('resampled_pet', 'T1w', None),
+        ('resampled_pet', 'MNI152NLin2009cAsym', None),
+        ('resampled_pet', 'T1w', 'GTM'),
+    ],
+)
+def test_pet_image_skull_stripped_sidecar(tmp_path, kind, space, pvc_method):
+    """Exercise actual derivative writers, not just graph construction."""
+    bids_dir = _prep_bids(tmp_path)
+    source = next(bids_dir.rglob('*_pet.nii.gz'))
+    # Nonzero corner voxels make accidental masking or data modification detectable.
+    shape = (2, 2, 2) if kind.endswith('ref') else (2, 2, 2, 2)
+    data = np.arange(1, np.prod(shape) + 1, dtype='float32').reshape(shape)
+    image = tmp_path / 'image.nii.gz'
+    nb.Nifti1Image(data, np.eye(4)).to_filename(image)
+    metadata = {'FrameTimesStart': [0, 10], 'FrameDuration': [10, 10], 'Units': 'Bq/mL'}
+    out_dir = tmp_path / 'out'
+
+    with mock_config(bids_dir=bids_dir):
+        if kind == 'native_ref':
+            workflow = init_ds_petref_wf(bids_root=bids_dir, output_dir=out_dir, desc='hmc')
+            sink = workflow.get_node('ds_petref').interface
+        elif kind == 'native_pet':
+            workflow = init_ds_pet_native_wf(
+                bids_root=bids_dir,
+                output_dir=out_dir,
+                pet_output=True,
+                all_metadata=[metadata],
+            )
+            sink = workflow.get_node('ds_pet').interface
+        else:
+            workflow = init_ds_volumes_wf(
+                bids_root=bids_dir,
+                output_dir=out_dir,
+                metadata=metadata,
+                pvc_method=pvc_method,
+            )
+            sink = workflow.get_node('ds_ref' if kind.endswith('ref') else 'ds_pet').interface
+            sink.inputs.space = space
+
+        sink.inputs.source_file = str(source)
+        sink.inputs.in_file = str(image)
+        extra = {'Sources': ['bids:raw:sub-01/pet/sub-01_pet.nii.gz']}
+        if pvc_method:
+            extra['PVCMethod'] = pvc_method
+        sink.inputs.meta_dict = extra
+        result = sink.run(cwd=str(tmp_path)).outputs
+        sidecar = json.loads(Path(result.out_meta).read_text())
+
+    assert sidecar['SkullStripped'] is False
+    assert sidecar['Sources'] == extra['Sources']
+    if kind.endswith('pet'):
+        assert all(sidecar[key] == value for key, value in metadata.items())
+    if pvc_method:
+        assert sidecar['PVCMethod'] == pvc_method
+    np.testing.assert_array_equal(nb.load(result.out_file).get_fdata(), data)
 
 
 def test_refmask_sources(tmp_path: Path):

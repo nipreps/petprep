@@ -127,6 +127,26 @@ def test_pet_only_graph(pet_only_config, nframes, caplog):
         assert 'weighted' in methods.lower()
     workflow._create_flat_graph()
 
+    # All PET intensity-image writers declare skull stripping explicitly.
+    sinks = [
+        node.interface
+        for node in workflow._get_all_nodes()
+        if node.name in ('ds_pet', 'ds_warped_ref', 'ds_petref')
+    ]
+    assert len(sinks) == 5 + int(nframes > 1)
+    for index, sink in enumerate(sinks):
+        # Exercise the configured writer without running ANTs or FreeSurfer.
+        sink.inputs.base_directory = str(pet_only_config / 'sink-test' / str(index))
+        sink.inputs.source_file = str(pet)
+        sink.inputs.in_file = str(pet)
+        sink.inputs.meta_dict = {'Sources': [pet.name], 'Units': 'Bq/mL'}
+        outputs = sink.run(cwd=str(pet_only_config)).outputs
+        sidecar = json.loads(Path(outputs.out_meta).read_text())
+        assert sidecar['SkullStripped'] is False
+        assert sidecar['Sources'] == [pet.name]
+        assert sidecar['Units'] == 'Bq/mL'
+        np.testing.assert_array_equal(nb.load(outputs.out_file).get_fdata(), np.ones(shape))
+
 
 def test_pet_only_subject_requires_matching_pet(pet_only_config):
     from petprep.workflows.pet.pet_only import init_pet_only_subject_wf

@@ -459,6 +459,7 @@ def init_ds_petref_wf(
             datatype='pet',
             suffix='petref',
             compress=True,
+            SkullStripped=False,
         ),
         name='ds_petref',
         run_without_submitting=True,
@@ -746,6 +747,7 @@ def init_ds_pet_native_wf(
                 datatype='pet',
                 compress=True,
                 TaskName=metadata.get('TaskName'),
+                SkullStripped=False,
                 **timing_parameters,
             ),
             name='ds_pet',
@@ -834,7 +836,8 @@ def init_ds_volumes_wf(
     psf_meta.inputs.software_name = pvc_software_name
     psf_meta.inputs.command_line = pvc_command_line
 
-    # PET is pre-resampled
+    # PET is pre-resampled; neither the registration mask nor the sampling
+    # reference guarantees that non-brain PET voxels have been zeroed.
     ds_pet = pe.Node(
         DerivativesDataSink(
             base_directory=output_dir,
@@ -842,6 +845,7 @@ def init_ds_volumes_wf(
             datatype='pet',
             compress=True,
             TaskName=metadata.get('TaskName'),
+            SkullStripped=False,
             **timing_parameters,
         ),
         name='ds_pet',
@@ -896,6 +900,7 @@ def init_ds_volumes_wf(
             datatype='pet',
             suffix='petref',
             compress=True,
+            SkullStripped=False,
         ),
         name='ds_ref',
         run_without_submitting=True,
