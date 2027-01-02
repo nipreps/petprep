@@ -774,6 +774,7 @@ def init_pet_only_target_wf(
         desc='preproc',
         extension='.nii.gz',
         compress=True,
+        SkullStripped=False,
         **entities,
     )
     ds_seg = _sink(
@@ -839,6 +840,7 @@ def init_pet_only_target_wf(
         desc=config.workflow.petref,
         extension='.nii.gz',
         compress=True,
+        SkullStripped=False,
         **entities,
     )
     report_metadata = _function(read_metadata, ['in_file'], ['metadata'], 'report_metadata')

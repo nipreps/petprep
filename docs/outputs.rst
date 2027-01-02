@@ -231,6 +231,13 @@ For full PET+MRI outputs in requested volumetric spaces, the corresponding
 reference and brain mask are written with the same ``space-`` and ``res-`` entities
 as the preprocessed PET series.
 
+The volumetric preprocessed PET and PET reference JSON sidecars include
+``SkullStripped: false`` in both PET+MRI and PET-only workflows.
+PETPrep does not perform a separate skull-stripping step on these PET images.
+Brain masks are separate derivatives used for registration, sampling geometry,
+and regional measurements; their presence does not imply that PET voxels outside
+the brain have been set to zero.
+
 .. note::
 
    The mask file is part of the *minimal* processing level. The resampled PET series

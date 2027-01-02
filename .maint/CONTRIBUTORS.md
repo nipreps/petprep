@@ -8,6 +8,7 @@ Before every release, unlisted contributors will be invited again to add their n
 
 | **Lastname** | **Name** | **Handle** | **ORCID** | **Affiliation** |
 | --- | --- | --- | --- | --- |
+| Bedraoui | Anas | @AnasBedr | 0000-0003-4069-5575 | The University of Texas Rio Grande Valley |
 | Bilgel | Murat | @bilgelm | 0000-0001-5042-7422 | National Institute on Aging |
 | Ceballos | Eric | @eric2302 | 0000-0002-5643-1243 | Montreal Neurological Institute |
 | Dörfel | Ruben | @RDoerfel | 0000-0002-5920-5102 | Karolinska Institutet, and Neurobiology Research Unit |
